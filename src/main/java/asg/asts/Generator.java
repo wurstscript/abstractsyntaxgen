@@ -607,7 +607,11 @@ public class Generator {
                 if (circularAttributes) {
                     sb.append("        if (").append(typePrefix).append("CircularAttributes.active()) return ")
                             .append(typePrefix).append("CircularAttributes.evaluateOrdinary(this, ").append(slot)
-                            .append(", \"").append(attr.attr).append("\", () -> ").append(call).append(");\n");
+                            .append(", \"").append(attr.attr).append("\", () -> ").append(call).append(", value -> {\n")
+                            .append("            if (s == 0) {\n")
+                            .append("                ").append(cache).append(" = value;\n");
+                    setAttributeState(sb, "                ", count, slot, 2);
+                    sb.append("            }\n        });\n");
                 }
                 sb.append("        if (s == 1) throw new CyclicDependencyError(this, \"").append(attr.attr).append("\");\n");
                 setAttributeState(sb, "        ", count, slot, 1);

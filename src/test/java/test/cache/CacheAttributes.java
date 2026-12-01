@@ -32,5 +32,12 @@ public class CacheAttributes {
         return Math.max(node.circularInput(), node.getNumber());
     }
     public static int circularB(CPNode node) { return node.circularA(); }
-    public static int circularInput(CPNode node) { return node.circularB(); }
+    public static int circularInput(CPNode node) { return node.circularInputValue(); }
+    public static int circularInputValue(CPNode node) { return node.circularB(); }
+    public static Object emptyToken() { return null; }
+    public static Object circularToken(CPNode node) {
+        Object value = node.object();
+        if (value != node.object()) throw new AssertionError("ordinary cache returned different objects");
+        return value;
+    }
 }

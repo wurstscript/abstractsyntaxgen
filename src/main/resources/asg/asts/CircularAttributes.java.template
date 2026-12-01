@@ -11,14 +11,8 @@ final class __PREFIX__CircularAttributes {
         return CURRENT.get() != null;
     }
 
-    static <T> T evaluateOrdinary(__PREFIX__Element node, int slot, String name, Supplier<T> compute) {
-        var attributes = CURRENT.get().ordinary.computeIfAbsent(node, ignored -> new HashSet<>());
-        if (!attributes.add(slot)) throw new CyclicDependencyError(node, name);
-        try {
-            return compute.get();
-        } finally {
-            attributes.remove(slot);
-        }
+    static <T> T evaluateOrdinary(__PREFIX__Element node, int slot, String name, Supplier<T> compute, Consumer<T> cache) {
+        return CURRENT.get().readOrdinary(node, slot, name, compute, cache);
     }
 
     static <T> T evaluate(__PREFIX__Element node, int slot, Supplier<T> initial, Supplier<T> compute, Consumer<T> cache) {
@@ -45,12 +39,46 @@ final class __PREFIX__CircularAttributes {
 
     private static final class Evaluation {
         final Map<__PREFIX__Element, Map<Integer, Entry<?>>> entries = new IdentityHashMap<>();
-        final Map<__PREFIX__Element, Set<Integer>> ordinary = new IdentityHashMap<>();
+        final Map<__PREFIX__Element, Map<Integer, OrdinaryEntry<?>>> ordinary = new IdentityHashMap<>();
+        OrdinaryEntry<?> activeOrdinary;
         long round;
         boolean changed;
 
         @SuppressWarnings("unchecked")
+        <T> T readOrdinary(__PREFIX__Element node, int slot, String name, Supplier<T> compute, Consumer<T> cache) {
+            var attributes = ordinary.computeIfAbsent(node, ignored -> new HashMap<>());
+            var entry = (OrdinaryEntry<T>) attributes.computeIfAbsent(slot, ignored -> new OrdinaryEntry<>());
+            if (entry.computing) throw new CyclicDependencyError(node, name);
+            if (entry.round != 0 && (entry.round == round || !entry.dependsOnCircle)) {
+                if (entry.dependsOnCircle) markCircularDependency();
+                return entry.value;
+            }
+
+            var parent = activeOrdinary;
+            activeOrdinary = entry;
+            entry.computing = true;
+            entry.dependsOnCircle = false;
+            entry.round = 0;
+            try {
+                entry.value = compute.get();
+                entry.round = round;
+                // Only values independent of an evolving circular approximation can use the regular cache.
+                if (!entry.dependsOnCircle) cache.accept(entry.value);
+                return entry.value;
+            } finally {
+                entry.computing = false;
+                activeOrdinary = parent;
+                if (entry.dependsOnCircle) markCircularDependency();
+            }
+        }
+
+        private void markCircularDependency() {
+            if (activeOrdinary != null) activeOrdinary.dependsOnCircle = true;
+        }
+
+        @SuppressWarnings("unchecked")
         <T> T read(__PREFIX__Element node, int slot, Supplier<T> initial, Supplier<T> compute, Consumer<T> cache) {
+            markCircularDependency();
             var attributes = entries.computeIfAbsent(node, ignored -> new HashMap<>());
             // A slot has one generated type on a given node.
             Entry<T> entry = (Entry<T>) attributes.computeIfAbsent(slot, ignored -> new Entry<>(initial.get(), cache));
@@ -77,6 +105,13 @@ final class __PREFIX__CircularAttributes {
                 }
             }
         }
+    }
+
+    private static final class OrdinaryEntry<T> {
+        T value;
+        long round;
+        boolean computing;
+        boolean dependsOnCircle;
     }
 
     private static final class Entry<T> {

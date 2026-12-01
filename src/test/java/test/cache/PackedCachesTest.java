@@ -6,6 +6,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static test.cache.CP.*;
 
 class PackedCachesTest {
+    @Test void circularEvaluationCachesIndependentOrdinaryResults() {
+        var node = Node(1);
+        CacheAttributes.calls = 0;
+        Object token = node.circularToken();
+        assertSame(token, node.circularToken());
+        assertSame(token, node.object());
+        assertEquals(1, CacheAttributes.calls);
+    }
+
     @Test void ordinaryCachedAttributeCanRetryAfterItsCallbackThrows() {
         var node = Node(0);
         assertThrows(IllegalStateException.class, node::retry);

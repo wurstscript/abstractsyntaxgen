@@ -328,3 +328,10 @@ Node.circularB
 Node.circularInput
     returns int
     implemented by test.cache.CacheAttributes.circularInput
+Node.circularInputValue
+    returns int
+    implemented by test.cache.CacheAttributes.circularInputValue
+Node.circularToken
+    returns Object
+    implemented by test.cache.CacheAttributes.circularToken
+    circular test.cache.CacheAttributes.emptyToken
