@@ -5,6 +5,21 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GraphContractsTest {
+    @Test void validationChecksOwnedParentsAndSkipsReferenceListTargets() {
+        var owned = OM.Leaf(List.of("owned"));
+        var target = OM.Leaf(List.of("reference"));
+        var elsewhere = OM.Outer(target);
+        var root = OM.WithRefs(OM.Nodes(owned), OM.References(target, null));
+
+        assertDoesNotThrow(() -> OMNodeGraphs.validate(root));
+        assertDoesNotThrow(() -> OMNodeGraphs.validate(owned));
+        assertSame(elsewhere, target.getParent());
+
+        owned.setParent(null);
+        var failure = assertThrows(IllegalArgumentException.class, () -> OMNodeGraphs.validate(root));
+        assertEquals("Inconsistent owned-child parent", failure.getMessage());
+    }
+
     static class InsertionMap<K,V> extends LinkedHashMap<K,V> implements SortedMap<K,V> {
         public SortedMap<K,V> reversed() { throw new UnsupportedOperationException(); }
         public Comparator<? super K> comparator() { return null; }

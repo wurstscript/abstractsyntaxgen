@@ -14,17 +14,12 @@ public class Generator {
 
 
     private Multimap<CaseDef, AstBaseTypeDefinition> baseTypes = HashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directChildTypes = HashMultimap.create();
-
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directParentType = HashMultimap.create();
     private Multimap<AstEntityDefinition, AstEntityDefinition> directSubTypes = HashMultimap.create();
     private Multimap<AstEntityDefinition, AstEntityDefinition> directSuperTypes = HashMultimap.create();
     private Multimap<AstBaseTypeDefinition, CaseDef> interfaceTypes = HashMultimap.create();
     private String mainName;
     private String packageName;
     private Program prog;
-    private Multimap<AstEntityDefinition, AstEntityDefinition> transientChildTypes = HashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> transientSubTypes;
     private Multimap<AstEntityDefinition, AstEntityDefinition> transientSuperTypes;
 
     private Map<String, Parameter> parameters = Maps.newLinkedHashMap();
@@ -136,66 +131,6 @@ public class Generator {
         return commonAttributes;
     }
 
-    private void calculateContainments() {
-        for (ConstructorDef c : prog.constructorDefs) {
-            for (Parameter a : c.parameters) {
-                if (!a.isRef) {
-                    addContainmentInfo(c, prog.getElement(a.getTyp()));
-                }
-            }
-        }
-        for (ListDef l : prog.listDefs) {
-            if (!l.ref) {
-                addContainmentInfo(l, prog.getElement(l.itemType));
-            }
-        }
-
-        calculateTransientChildTypes();
-    }
-
-    private void calculateTransientChildTypes() {
-        transientChildTypes = HashMultimap.create();
-        transientChildTypes.putAll(directChildTypes);
-        boolean changed;
-        do {
-            HashMultimap<AstEntityDefinition, AstEntityDefinition> newTransitions = HashMultimap.create();
-            for (Entry<AstEntityDefinition, AstEntityDefinition> e : transientChildTypes.entries()) {
-                AstEntityDefinition parent = e.getKey();
-                AstEntityDefinition child = e.getValue();
-
-                // reflexive:
-                newTransitions.put(parent, parent);
-                newTransitions.put(child, child);
-
-                // add transitive childs
-                for (AstEntityDefinition trChild : transientChildTypes.get(child)) {
-                    newTransitions.put(parent, trChild);
-                }
-
-                // add subtypes of child:
-                for (AstEntityDefinition sub : transientSubTypes.get(child)) {
-                    newTransitions.put(parent, sub);
-                }
-
-                // add supertypes of parent:
-                for (AstEntityDefinition sup : transientSuperTypes.get(parent)) {
-                    newTransitions.put(sup, child);
-                }
-            }
-            changed = transientChildTypes.putAll(newTransitions);
-        } while (changed);
-        // must terminate because there are only finitely many possible transitions
-        // and every iteration adds at least one
-        // runtime might be quite bad however
-    }
-
-    private void addContainmentInfo(AstEntityDefinition parent, AstEntityDefinition child) {
-        if (parent == null || child == null) {
-            return;
-        }
-        directParentType.put(child, parent);
-        directChildTypes.put(parent, child);
-    }
 
     private void calculateSubTypes() {
         List<String> undefined = new ArrayList<>();
@@ -231,7 +166,6 @@ public class Generator {
             }
         }
 
-        transientSubTypes = transientClosure(directSubTypes);
         transientSuperTypes = transientClosure(directSuperTypes);
     }
 
@@ -262,7 +196,6 @@ public class Generator {
 
         calculateProperties();
         calculateSubTypes();
-        calculateContainments();
 
 //        generatePackageInfo(); // TODO add flag
         generateStandardClasses();
