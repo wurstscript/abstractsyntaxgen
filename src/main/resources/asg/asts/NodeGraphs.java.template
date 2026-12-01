@@ -151,65 +151,81 @@ public final class __PREFIX__NodeGraphs {
                 for(int i=nodes.size()-1;i>=0;i--) __PREFIX__NodeCodec.populate(nodes.get(i),data.get(i),resolved,tracked[0]);
             }
         } finally { for(int i=begun-1;i>=0;i--) nodes.get(i).zzEndMetadata(); }
-        validate(nodes.get(0));validateSorted(nodes.get(0),adapter);
+        // Check ownership once, then inspect metadata on the validated nodes.
+        validateSorted(ownedNodes(nodes.getFirst()), adapter);
         for(var node:nodes) node.zzResetRevisions();
     }
     @SuppressWarnings({"unchecked","rawtypes"})
-    private static void validateSorted(__PREFIX__Element root,Adapter adapter) {
-        Set<Object> seen=Collections.newSetFromMap(new IdentityHashMap<>());
-        for(var node:owned(root).nodes()) __PREFIX__NodeCodec.encode(node,new __PREFIX__NodeCodec.Encoder<Integer>() {
-            public Integer child(__PREFIX__Element value) { return 0; }
-            public Integer reference(__PREFIX__Element value) { return 0; }
-            public Integer externalReference(String field,Object value) { return 0; }
-            public Integer attribute(String field,Object value) {
-                ArrayDeque<Object> pending=new ArrayDeque<>();if(value!=null) pending.push(value);
-                while(!pending.isEmpty()) {
-                    Object next=pending.pop();if(scalar(next) || next instanceof __PREFIX__Element || !seen.add(next)) continue;
-                    Shape shape=shape(next,adapter);if(shape==null) continue;
-                    if(shape.kind().equals("sorted-map") || shape.kind().equals("sorted-set")) {
-                        Comparator comparator=(Comparator)shape.values().get(0);int stride=shape.kind().equals("sorted-map") ? 2 : 1;
-                        for(int i=1+stride;i<shape.values().size();i+=stride) {
-                            Object previous=shape.values().get(i-stride),current=shape.values().get(i);
-                            int compared=comparator==null ? ((Comparable)previous).compareTo(current) : comparator.compare(previous,current);
-                            if(compared>=0) throw new IllegalArgumentException("Remapped sorted metadata keys are not strictly ordered: "+field);
-                        }
+    private static void validateSorted(List<__PREFIX__Element> nodes, Adapter adapter) {
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<Object> pending = new ArrayDeque<>();
+        BiConsumer<String, Object> check = (field, value) -> {
+            if (scalar(value) || value instanceof __PREFIX__Element) return;
+            pending.push(value);
+            while (!pending.isEmpty()) {
+                Object next = pending.pop();
+                if (scalar(next) || next instanceof __PREFIX__Element || !seen.add(next)) continue;
+                Shape shape = shape(next, adapter);
+                if (shape == null) continue;
+                if (shape.kind().equals("sorted-map") || shape.kind().equals("sorted-set")) {
+                    Comparator comparator = (Comparator) shape.values().get(0);
+                    int stride = shape.kind().equals("sorted-map") ? 2 : 1;
+                    for (int i = 1 + stride; i < shape.values().size(); i += stride) {
+                        Object previous = shape.values().get(i - stride), current = shape.values().get(i);
+                        int compared = comparator == null ? ((Comparable) previous).compareTo(current) : comparator.compare(previous, current);
+                        if (compared >= 0) throw new IllegalArgumentException("Remapped sorted metadata keys are not strictly ordered: " + field);
                     }
-                    for(Object part:shape.values()) if(part!=null) pending.push(part);
                 }
-                return 0;
+                for (Object part : shape.values()) if (part != null) pending.push(part);
             }
-        });
+        };
+        for (var node : nodes) __PREFIX__NodeCodec.visitAttributes(node, check);
     }
+
     private record Owned(List<__PREFIX__Element> nodes,IdentityHashMap<__PREFIX__Element,Integer> ids) { }
     private static Owned owned(__PREFIX__Element root) {
+        return discover(root, true);
+    }
+
+    static List<__PREFIX__Element> ownedNodes(__PREFIX__Element root) {
+        return discover(root, false).nodes();
+    }
+
+    private static Owned discover(__PREFIX__Element root, boolean indexNodes) {
         Objects.requireNonNull(root);
-        List<__PREFIX__Element> nodes=new ArrayList<>();nodes.add(root);
-        IdentityHashMap<__PREFIX__Element,Integer> ids=new IdentityHashMap<>();ids.put(root,0);
-        for(int i=0;i<nodes.size();i++) {
-            __PREFIX__Element parent=nodes.get(i);
-            __PREFIX__NodeCodec.encode(parent,new __PREFIX__NodeCodec.Encoder<Integer>() {
-                public Integer child(__PREFIX__Element value) {
-                    if(value==null) throw new IllegalArgumentException("Null owned child");
-                    if(value.getParent()!=parent) throw new IllegalArgumentException("Inconsistent owned-child parent");
-                    if(ids.containsKey(value)) throw new IllegalArgumentException("Duplicate or cyclic owned child");
-                    int id=nodes.size();nodes.add(value);ids.put(value,id);return id;
-                }
-                public Integer reference(__PREFIX__Element value) { return -1; }
-                public Integer attribute(String field,Object value) { return -1; }
-            });
+        List<__PREFIX__Element> nodes = new ArrayList<>();
+        nodes.add(root);
+        IdentityHashMap<__PREFIX__Element, Integer> ids = new IdentityHashMap<>();
+        ids.put(root, 0);
+        class Children implements Consumer<__PREFIX__Element> {
+            __PREFIX__Element parent;
+            public void accept(__PREFIX__Element value) {
+                if (value == null) throw new IllegalArgumentException("Null owned child");
+                if (value.getParent() != parent) throw new IllegalArgumentException("Inconsistent owned-child parent");
+                int id = indexNodes ? nodes.size() : 0;
+                if (ids.put(value, id) != null) throw new IllegalArgumentException("Duplicate or cyclic owned child");
+                nodes.add(value);
+            }
+        }
+        Children children = new Children();
+        for (int i = 0; i < nodes.size(); i++) {
+            children.parent = nodes.get(i);
+            __PREFIX__NodeCodec.visitOwnedChildren(children.parent, children);
         }
         return new Owned(nodes,ids);
     }
     /** Validate ownership without following reference targets. May start at an attached subtree. */
-    public static void validate(__PREFIX__Element root) { owned(root); }
+    public static void validate(__PREFIX__Element root) { ownedNodes(root); }
 
     /** Immutable, schema-bound graph. Materialization never exposes partially initialized nodes. */
     public static final class Snapshot {
         private final String schema=__PREFIX__NodeCodec.SCHEMA;
         private final List<__PREFIX__NodeCodec.Data<Integer>> nodes;
         private final List<Value> values;
+        private final int[] valueOrder;
         private Snapshot(List<__PREFIX__NodeCodec.Data<Integer>> nodes,List<Value> values) {
             this.nodes=List.copyOf(nodes);this.values=List.copyOf(values);
+            valueOrder=order(this.values);
         }
         public String schema() { return schema; }
         /** Compare graph content, including aliases and reference identity, without hash-table iteration order. */
@@ -217,7 +233,7 @@ public final class __PREFIX__NodeGraphs {
         /** Hashes ignore aliases conservatively; equality still verifies their one-to-one correspondence. */
         @Override public int hashCode() {
             int[] hashes=new int[values.size()];
-            for(int index:order(values)) {
+            for(int index:valueOrder) {
                 Value value=values.get(index);int hash=value.kind().hashCode()+Objects.hashCode(value.atom());
                 if(value.kind().equals("identity-map")) {
                     int bindings=0;for(int i=0;i<value.links().size();i+=2) bindings+=31*hashes[value.links().get(i)]+hashes[value.links().get(i+1)];
@@ -343,7 +359,7 @@ public final class __PREFIX__NodeGraphs {
             List<__PREFIX__Element> allocated=new ArrayList<>(nodes.size());
             for(var node:nodes) allocated.add(__PREFIX__NodeCodec.allocate(node.kind()));
             Object[] decoded=new Object[values.size()];Map<Symbol,Object> symbols=new HashMap<>();
-            for(int index:order(values)) {
+            for(int index:valueOrder) {
                 Value value=values.get(index);Object result;
                 switch(value.kind()) {
                     case "atom": result=value.atom();break;
@@ -371,21 +387,22 @@ public final class __PREFIX__NodeGraphs {
         List<Value> values=new ArrayList<>();List<Object> pending=new ArrayList<>();List<String> fields=new ArrayList<>();
         Set<Object> identityKeys=Collections.newSetFromMap(new IdentityHashMap<>());
         Set<Object> scanned=Collections.newSetFromMap(new IdentityHashMap<>());
-        for(var node:owned.nodes()) __PREFIX__NodeCodec.encode(node,new __PREFIX__NodeCodec.Encoder<Integer>() {
-            public Integer child(__PREFIX__Element value) { return 0; }
-            public Integer reference(__PREFIX__Element value) { return 0; }
-            public Integer externalReference(String field,Object value) { return 0; }
-            public Integer attribute(String field,Object value) {
-                ArrayDeque<Object> pending=new ArrayDeque<>();if(value!=null) pending.push(value);
-                while(!pending.isEmpty()) {
-                    Object next=pending.pop();if(scalar(next) || next instanceof __PREFIX__Element || !scanned.add(next)) continue;
-                    Shape shape=shape(next,adapter);if(shape==null) continue;
-                    if(shape.kind().equals("identity-map")) for(int i=0;i<shape.values().size();i+=2) identityKeys.add(shape.values().get(i));
-                    for(Object part:shape.values()) if(part!=null) pending.push(part);
+        ArrayDeque<Object> remaining = new ArrayDeque<>();
+        BiConsumer<String, Object> scan = (field, value) -> {
+            if (scalar(value) || value instanceof __PREFIX__Element) return;
+            remaining.push(value);
+            while (!remaining.isEmpty()) {
+                Object next = remaining.pop();
+                if (scalar(next) || next instanceof __PREFIX__Element || !scanned.add(next)) continue;
+                Shape shape = shape(next, adapter);
+                if (shape == null) continue;
+                if (shape.kind().equals("identity-map")) {
+                    for (int i = 0; i < shape.values().size(); i += 2) identityKeys.add(shape.values().get(i));
                 }
-                return 0;
+                for (Object part : shape.values()) if (part != null) remaining.push(part);
             }
-        });
+        };
+        for (var node : owned.nodes()) __PREFIX__NodeCodec.visitAttributes(node, scan);
         IdentityHashMap<Object,Integer> ids=new IdentityHashMap<>();Map<Object,Integer> atoms=new HashMap<>();
         class Encoder implements __PREFIX__NodeCodec.Encoder<Integer> {
             int value(String field,Object object) {
@@ -417,24 +434,41 @@ public final class __PREFIX__NodeGraphs {
             }
             values.set(i,result);
         }
-        order(values); // Reject container cycles now, rather than retaining a snapshot which cannot materialize.
         return new Snapshot(nodes,values);
     }
     private record External(Object value) { }
-    private record Position(int index,int next) { }
-    /** Postorder over the flat metadata table. Node references are leaves, including self/back references. */
-    private static List<Integer> order(List<Value> values) {
-        byte[] state=new byte[values.size()];List<Integer> result=new ArrayList<>(values.size());
-        ArrayDeque<Position> pending=new ArrayDeque<>();
-        for(int start=0;start<values.size();start++) {
-            if(state[start]==2) continue;pending.push(new Position(start,0));
-            while(!pending.isEmpty()) {
-                Position position=pending.pop();int index=position.index();state[index]=1;
-                List<Integer> links=values.get(index).links();
-                if(position.next()==links.size()) { state[index]=2;result.add(index);continue; }
-                pending.push(new Position(index,position.next()+1));int child=links.get(position.next());
-                if(state[child]==1) throw new IllegalArgumentException("Cyclic metadata containers need symbolic node references");
-                if(state[child]==0) pending.push(new Position(child,0));
+    /** Validate and order metadata once. Node references are leaves, including self/back references. */
+    private static int[] order(List<Value> values) {
+        byte[] state = new byte[values.size()]; // 0 unseen, 1 active, 2 complete.
+        int[] result = new int[values.size()];
+        int[] path = new int[16];
+        int[] nextLink = new int[16];
+        int written = 0;
+        for (int start = 0; start < values.size(); start++) {
+            if (state[start] != 0) continue;
+            int depth = 0;
+            path[0] = start;
+            nextLink[0] = 0;
+            state[start] = 1;
+            while (depth >= 0) {
+                int index = path[depth];
+                List<Integer> links = values.get(index).links();
+                if (nextLink[depth] == links.size()) {
+                    state[index] = 2;
+                    result[written++] = index;
+                    depth--;
+                    continue;
+                }
+                int child = links.get(nextLink[depth]++);
+                if (state[child] == 1) throw new IllegalArgumentException("Cyclic metadata containers need symbolic node references");
+                if (state[child] == 2) continue;
+                if (++depth == path.length) {
+                    path = Arrays.copyOf(path, path.length * 2);
+                    nextLink = Arrays.copyOf(nextLink, path.length);
+                }
+                state[child] = 1;
+                path[depth] = child;
+                nextLink[depth] = 0;
             }
         }
         return result;
@@ -443,7 +477,7 @@ public final class __PREFIX__NodeGraphs {
     /** Visit every direct and nested reference slot, including external schema references, without visiting target bodies. */
     public static void referenceSlots(__PREFIX__Element root,BiConsumer<String,Object> visitor,Adapter adapter) {
         Objects.requireNonNull(visitor);Objects.requireNonNull(adapter);
-        for(var node:owned(root).nodes()) __PREFIX__NodeCodec.encode(node,new __PREFIX__NodeCodec.Encoder<Integer>() {
+        for(var node:ownedNodes(root)) __PREFIX__NodeCodec.encode(node,new __PREFIX__NodeCodec.Encoder<Integer>() {
             public Integer child(__PREFIX__Element value) { return 0; }
             public Integer reference(__PREFIX__Element value) { return reference("node reference",value); }
             public Integer reference(String field,__PREFIX__Element value) { if(value!=null) visitor.accept(field,value);return 0; }

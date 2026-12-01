@@ -10,16 +10,8 @@ public final class __PREFIX__NodeOwnership {
         private boolean closed;
         private Scope(__PREFIX__Element root) {
             if(!CHECKS) throw new IllegalStateException("Mutation scopes require -Dasg.checkOwnership=true");
-            __PREFIX__NodeGraphs.validate(root);previous=CURRENT.get();
-            ArrayDeque<__PREFIX__Element> pending=new ArrayDeque<>();pending.push(root);
-            while(!pending.isEmpty()) {
-                var node=pending.pop();allowed.add(node);
-                __PREFIX__NodeCodec.encode(node,new __PREFIX__NodeCodec.Encoder<Integer>() {
-                    public Integer child(__PREFIX__Element value) { pending.push(value);return 0; }
-                    public Integer reference(__PREFIX__Element value) { return 0; }
-                    public Integer attribute(String field,Object value) { return 0; }
-                });
-            }
+            allowed.addAll(__PREFIX__NodeGraphs.ownedNodes(root));
+            previous=CURRENT.get();
             CURRENT.set(this);
         }
         public void close() {

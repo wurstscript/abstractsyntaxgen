@@ -153,8 +153,9 @@ final class __PREFIX__TrackedMetadata {
     }
     private static final class Copier {
         final Context context;
-        final IdentityHashMap<Object, Box> copies = new IdentityHashMap<>();
-        final Set<Object> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
+        // A copier normally imports a field or one node's metadata. Grow on demand for larger batches.
+        final IdentityHashMap<Object, Box> copies = new IdentityHashMap<>(1);
+        final Set<Object> visiting = Collections.newSetFromMap(new IdentityHashMap<>(1));
         final IdentityHashMap<Object,Object> aliases;
         __PREFIX__NodeGraphs.MetadataMapper aliasMapper;
         Copier(Context context) { this(context,null); }
