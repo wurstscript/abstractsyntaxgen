@@ -6,6 +6,33 @@ import static org.junit.jupiter.api.Assertions.*;
 import static test.refs.TR.*;
 
 class NodeCodecTest {
+    @Test void failedListDecodeLeavesEarlierDecodedChildrenDetached() {
+        var child = ReturnStmt(IntLiteral(7));
+        var data = new TRNodeCodec.Data<>("TRStatementList", List.of(3), List.of(1, 2));
+        var decoder = new TRNodeCodec.Decoder<Integer>() {
+            public TRElement child(Integer id) {
+                if (id == 1) return child;
+                throw new IllegalStateException("missing child");
+            }
+            public TRElement reference(Integer id) { throw new AssertionError(); }
+            public Object restoreAttribute(String field, Integer id) { throw new AssertionError(); }
+        };
+        assertThrows(IllegalStateException.class, () -> TRNodeCodec.decode(data, decoder));
+        assertNull(child.getParent());
+    }
+
+    @Test void failedFieldDecodeLeavesConstructorChildrenDetached() {
+        var child = IntLiteral(7);
+        var data = new TRNodeCodec.Data<>("TRReturnStmt", List.of(1, 2), List.<Integer>of());
+        var decoder = new TRNodeCodec.Decoder<Integer>() {
+            public TRElement child(Integer id) { return child; }
+            public TRElement reference(Integer id) { throw new AssertionError(); }
+            public Object restoreAttribute(String field, Integer id) { throw new IllegalStateException("missing field"); }
+        };
+        assertThrows(IllegalStateException.class, () -> TRNodeCodec.decode(data, decoder));
+        assertNull(child.getParent());
+    }
+
     sealed interface Value permits Atom, Child, Reference { }
     record Atom(Object value) implements Value { }
     record Child(TRNodeCodec.Data<Value> node) implements Value { }

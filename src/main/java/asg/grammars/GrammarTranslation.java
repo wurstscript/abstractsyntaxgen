@@ -3,6 +3,7 @@ package asg.grammars;
 import asg.asts.FileGenerator;
 import asg.asts.ast.Program;
 import asg.grammars.ast.GrammarFile;
+import asg.grammars.ast.ProdAlternative;
 import asg.grammars.ast.Rule;
 
 public class GrammarTranslation {
@@ -16,6 +17,7 @@ public class GrammarTranslation {
 		this.fileGenerator = fileGenerator;
 		this.grammar = g;
 		this.prog = prog;
+		this.grammar.program = prog;
 	}
 
 	public void translate() {
@@ -25,20 +27,22 @@ public class GrammarTranslation {
 		for (Rule r : grammar.rules) {
 			translateRule(r);
 		}
-		fileGenerator.createFile("grammar.g4", sb);
+		fileGenerator.createFile(prog.getFactoryName() + ".g4", sb);
 	}
 
 	private void translateRule(Rule r) {
-		if (r.production.getParent() == null) {
-			throw new Error("wtf " + r);
-		}
 		sb.append(r.name);
 		if (!r.returnType.equals("void")) {
-			sb.append(" returns [").append(r.returnType).append(" result] ");
+			var definition = prog.getElement(r.returnType);
+			String type = definition == null ? r.returnType : definition.getName(prog.getTypePrefix());
+			sb.append(" returns [").append(type).append(" result] ");
 		}
 		sb.append(":\n");
-		r.production.print(sb);
-		sb.append(r.production.getType());
+		if (r.production instanceof ProdAlternative alternatives) {
+			alternatives.printAlternatives(sb);
+		} else {
+			r.production.print(sb);
+		}
 		sb.append(";\n\n");
 	}
 

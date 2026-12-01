@@ -223,9 +223,9 @@ public final class __PREFIX__NodeGraphs {
         private final List<__PREFIX__NodeCodec.Data<Integer>> nodes;
         private final List<Value> values;
         private final int[] valueOrder;
-        private Snapshot(List<__PREFIX__NodeCodec.Data<Integer>> nodes,List<Value> values) {
+        private Snapshot(List<__PREFIX__NodeCodec.Data<Integer>> nodes,List<Value> values,int[] valueOrder) {
             this.nodes=List.copyOf(nodes);this.values=List.copyOf(values);
-            valueOrder=order(this.values);
+            this.valueOrder=valueOrder;
         }
         public String schema() { return schema; }
         /** Compare graph content, including aliases and reference identity, without hash-table iteration order. */
@@ -434,7 +434,32 @@ public final class __PREFIX__NodeGraphs {
             }
             values.set(i,result);
         }
-        return new Snapshot(nodes,values);
+        int[] valueOrder = order(values);
+        validateSymbolKeys(values, fields);
+        return new Snapshot(nodes, values, valueOrder);
+    }
+
+    private static void validateSymbolKeys(List<Value> values, List<String> fields) {
+        for (int i = 0; i < values.size(); i++) {
+            Value value = values.get(i);
+            int first = switch (value.kind()) {
+                case "map", "identity-map", "set" -> 0;
+                case "sorted-map", "sorted-set" -> 1;
+                default -> -1;
+            };
+            if (first < 0) continue;
+            int stride = value.kind().endsWith("map") ? 2 : 1;
+            Set<Symbol> keys = null;
+            for (int j = first; j < value.links().size(); j += stride) {
+                Value key = values.get(value.links().get(j));
+                if (!key.kind().equals("symbol")) continue;
+                if (keys == null) keys = new HashSet<>();
+                if (!keys.add((Symbol) key.atom())) {
+                    String kind = value.kind().equals("identity-map") ? "Identity-map" : "Metadata collection";
+                    throw new IllegalArgumentException(kind + " keys collapse to the same symbol in " + fields.get(i));
+                }
+            }
+        }
     }
     private record External(Object value) { }
     /** Validate and order metadata once. Node references are leaves, including self/back references. */

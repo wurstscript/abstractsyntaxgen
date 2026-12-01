@@ -4,6 +4,9 @@ abstract syntax:
 Cached = Node(int number) | NodeList
 NodeList * Node
 ReferenceList * ref Node
+ReferenceRoot(ReferenceList references)
+GenericNode(Element child)
+GenericList * Element
 Small()
 Medium()
 SharedRoot(ProbeList nodes)
@@ -311,3 +314,24 @@ Cached.circularTwice
 Cached.object
     returns Object
     implemented by test.cache.CacheAttributes.object
+Node.retry
+    returns int
+    implemented by test.cache.CacheAttributes.retry
+Node.circularA
+    returns int
+    implemented by test.cache.CacheAttributes.circularA
+    circular test.cache.CacheAttributes.zero
+Node.circularB
+    returns int
+    implemented by test.cache.CacheAttributes.circularB
+    circular test.cache.CacheAttributes.zero
+Node.circularInput
+    returns int
+    implemented by test.cache.CacheAttributes.circularInput
+Node.circularInputValue
+    returns int
+    implemented by test.cache.CacheAttributes.circularInputValue
+Node.circularToken
+    returns Object
+    implemented by test.cache.CacheAttributes.circularToken
+    circular test.cache.CacheAttributes.emptyToken

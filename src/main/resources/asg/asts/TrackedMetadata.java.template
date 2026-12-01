@@ -63,8 +63,12 @@ final class __PREFIX__TrackedMetadata {
                     if(!second.containsKey(entry.getKey())) return false;
                     pending.push(new Pair(entry.getValue(),second.get(entry.getKey())));
                 }
+                for(Map.Entry<?,?> entry:second.entrySet()) {
+                    if(!first.containsKey(entry.getKey())) return false;
+                    pending.push(new Pair(first.get(entry.getKey()),entry.getValue()));
+                }
             } else if(a instanceof Set<?> first && b instanceof Set<?> second) {
-                if(first.size()!=second.size() || !second.containsAll(first)) return false;
+                if(first.size()!=second.size() || !second.containsAll(first) || !first.containsAll(second)) return false;
             } else if(!Objects.equals(a,b)) return false;
         }
         return true;

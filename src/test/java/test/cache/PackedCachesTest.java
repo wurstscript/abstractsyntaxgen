@@ -6,6 +6,36 @@ import static org.junit.jupiter.api.Assertions.*;
 import static test.cache.CP.*;
 
 class PackedCachesTest {
+    @Test void circularEvaluationCachesIndependentOrdinaryResults() {
+        var node = Node(1);
+        CacheAttributes.calls = 0;
+        Object token = node.circularToken();
+        assertSame(token, node.circularToken());
+        assertSame(token, node.object());
+        assertEquals(1, CacheAttributes.calls);
+    }
+
+    @Test void ordinaryCachedAttributeCanRetryAfterItsCallbackThrows() {
+        var node = Node(0);
+        assertThrows(IllegalStateException.class, node::retry);
+        node.setNumber(7);
+        assertEquals(7, node.retry());
+    }
+
+    @Test void circularAttributesConvergeTogetherAndCanRetryAfterFailure() {
+        var node = Node(0);
+        assertThrows(IllegalStateException.class, node::circularA);
+        node.setNumber(7);
+        assertEquals(7, node.circularA());
+        assertEquals(7, node.circularB());
+        assertEquals(7, node.circularInput());
+
+        var other = Node(11);
+        assertEquals(11, other.circularB());
+        assertEquals(11, other.circularA());
+        assertEquals(13, Node(13).circularInput());
+    }
+
     private static void exercise(CPCached node) throws Exception {
         CacheAttributes.calls = 0;
         assertEquals(5, node.nested());

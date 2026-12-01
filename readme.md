@@ -24,8 +24,12 @@ Requires Java 25.
 Include the library via JitPack:
 
 ```gradle
+configurations {
+    asgGenerator
+}
+
 dependencies {
-    compileOnly 'com.github.peterzeller:abstractsyntaxgen:0.9.0'
+    asgGenerator 'com.github.peterzeller:abstractsyntaxgen:0.9.0'
 }
 ```
 
@@ -47,8 +51,6 @@ Expr =
 
 Operator = Plus() | Minus() | Times()
 
-StatementList * Statement
-
 attributes:
 
 Expr.evaluate()
@@ -59,59 +61,40 @@ Expr.evaluate()
 2. **Generate classes** using Gradle:
 
 ```gradle
-// Define directories and file patterns
-def parseqFiles = fileTree(dir: 'src/main/resources', include: '**/*.parseq')
-def genDir = file("$buildDir/generated/sources/ast/java")
-def pkgPattern = ~/package\s+(\S+)\s*;?/
-
-// Add generated sources to source sets
-sourceSets {
-    main {
-        java {
-            srcDirs += genDir
-        }
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
-// AST generation task
-tasks.register('genAst') {
-    description = 'Generate AST classes from .parseq files'
-    group = 'build'
-    
-    dependsOn 'compileJava'
-    
+def parseqFiles = fileTree(dir: 'src/main/resources', include: '**/*.parseq')
+def genDir = layout.buildDirectory.dir('generated/sources/ast/java')
+def generatorJava = javaToolchains.launcherFor(java.toolchain)
+sourceSets.main.java.srcDir(genDir)
+
+def genAst = tasks.register('genAst') {
     inputs.files(parseqFiles)
+    inputs.files(fileTree(dir: 'src/main/resources', include: '**/*.parseq.g'))
+    inputs.files(configurations.asgGenerator)
     outputs.dir(genDir)
-    
-    doFirst {
-        delete genDir
-        genDir.mkdirs()
-    }
-    
+
     doLast {
+        def outputFolder = genDir.get().asFile
+        delete outputFolder
         ExecOperations execOps = project.services.get(ExecOperations)
         parseqFiles.files.each { File f ->
-            String contents = f.getText('UTF-8')
-            def m = pkgPattern.matcher(contents)
-            String pkg = m.find() ? m.group(1) : ""
-            
             execOps.javaexec {
-                classpath = sourceSets.main.runtimeClasspath
+                executable = generatorJava.get().executablePath.asFile
+                classpath = configurations.asgGenerator
                 mainClass.set('asg.Main')
-                args(f.absolutePath, genDir.absolutePath)
+                args(f.absolutePath, outputFolder.absolutePath)
             }
         }
     }
 }
 
-// Make compilation depend on AST generation
-compileJava {
+tasks.named('compileJava') {
     dependsOn genAst
-}
-
-// Clean generated files
-clean {
-    delete genDir
 }
 ```
 

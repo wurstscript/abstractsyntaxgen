@@ -5,18 +5,22 @@ import asg.asts.ast.*;
 import java.util.List;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** Generates the schema boundary; clients choose immutable values, symbol keys and ownership policy. */
 final class NodeCodecGenerator {
     private final Program program;
     private final Function<String, String> type;
+    private final Predicate<String> isNodeType;
     private final BiPredicate<AstEntityDefinition, FieldDef> hasField;
     private final String prefix;
     private final String element;
 
-    NodeCodecGenerator(Program program, Function<String, String> type, BiPredicate<AstEntityDefinition, FieldDef> hasField) {
+    NodeCodecGenerator(Program program, Function<String, String> type, Predicate<String> isNodeType,
+                       BiPredicate<AstEntityDefinition, FieldDef> hasField) {
         this.program = program;
         this.type = type;
+        this.isNodeType = isNodeType;
         this.hasField = hasField;
         this.prefix = program.getTypePrefix();
         this.element = prefix + "Element";
@@ -149,7 +153,7 @@ final class NodeCodecGenerator {
         out.append("    public static Set<Integer> ownedFields(String kind) { return switch(kind) {\n");
         for(AstBaseTypeDefinition def:definitions()) {
             List<String> indices=new java.util.ArrayList<>();int index=0;
-            if(def instanceof ConstructorDef c) for(Parameter p:c.parameters) { if(!p.isRef && program.hasElement(p.getTyp())) indices.add(""+index);index++; }
+            if(def instanceof ConstructorDef c) for(Parameter p:c.parameters) { if(!p.isRef && isNodeType.test(p.getTyp())) indices.add(""+index);index++; }
             out.append("        case \""+def.getName(prefix)+"\" -> Set.of("+String.join(", ",indices)+");\n");
         }
         out.append("        default -> throw new IllegalArgumentException(\"Unknown node kind: \"+kind);\n    }; }\n");
@@ -183,7 +187,7 @@ final class NodeCodecGenerator {
     }
 
     private String method(String typeName, boolean reference) {
-        return program.hasElement(typeName) ? reference ? "reference" : "child" : reference ? "externalReference" : "attribute";
+        return isNodeType.test(typeName) ? reference ? "reference" : "child" : reference ? "externalReference" : "attribute";
     }
 
     private String encode(String kind, String field, String typeName, boolean reference) {
@@ -227,14 +231,26 @@ final class NodeCodecGenerator {
             out.append(decode(name, parameter.name, parameter.getTyp(), parameter.isRef, i));
         }
         out.append(");\n");
-        restoreFields(out, name, fields, constructor.parameters.size());
+        boolean ownsChildren = constructor.parameters.stream().anyMatch(p -> !p.isRef && isNodeType.test(p.getTyp()));
+        if (ownsChildren && !fields.isEmpty()) {
+            out.append("        try {\n");
+            restoreFields(out, name, fields, constructor.parameters.size(), "            ");
+            out.append("        } catch (RuntimeException | Error failure) {\n")
+                .append("            for (int i = 0; i < result.size(); i++) {\n")
+                .append("                var child = result.get(i);\n")
+                .append("                if (child.getParent() == result) child.setParent(null);\n")
+                .append("            }\n")
+                .append("            throw failure;\n        }\n");
+        } else {
+            restoreFields(out, name, fields, constructor.parameters.size(), "        ");
+        }
         out.append("        return result;\n    }\n");
     }
 
-    private void restoreFields(StringBuilder out, String name, List<FieldDef> fields, int start) {
+    private void restoreFields(StringBuilder out, String name, List<FieldDef> fields, int start, String indent) {
         for (int i = 0; i < fields.size(); i++) {
             FieldDef field = fields.get(i);
-            out.append("        result.set").append(upper(field.getFieldName())).append("((").append(type.apply(field.getFieldType()))
+            out.append(indent).append("result.set").append(upper(field.getFieldName())).append("((").append(type.apply(field.getFieldType()))
                 .append(") d.restoreAttribute(\"").append(name).append('.').append(field.getFieldName())
                 .append("\", data.fields().get(").append(start + i).append(")));\n");
         }
@@ -258,9 +274,11 @@ final class NodeCodecGenerator {
             .append("        if (data.fields().size() != ").append(fields.size()).append(") throw new IllegalArgumentException(\"Invalid data for ")
             .append(name).append("\");\n")
             .append("        ").append(name).append(" result = ").append(upper(program.getFactoryName())).append('.').append(list.getName()).append("();\n")
-            .append("        for (V item : data.items()) result.add((").append(type.apply(list.itemType)).append(") d.")
+            .append("        var items = new ArrayList<").append(type.apply(list.itemType)).append(">(data.items().size());\n")
+            .append("        for (V item : data.items()) items.add((").append(type.apply(list.itemType)).append(") d.")
             .append(list.ref ? "restoreReference" : "child").append("(").append(list.ref ? "\""+name+".items\", " : "").append("item));\n");
-        restoreFields(out, name, fields, 0);
+        restoreFields(out, name, fields, 0, "        ");
+        out.append("        result.addAll(items);\n");
         out.append("        return result;\n    }\n");
     }
 }

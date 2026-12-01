@@ -45,7 +45,7 @@ public class ProdRepeat extends Production {
 			tr.append("+");
 			break;
 		case ZERO_OR_ONCE:
-			tr.append("+");
+			tr.append("?");
 			break;
 		}
 	}
