@@ -5,6 +5,21 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GraphContractsTest {
+    @Test void freezeRejectsIdentityMapKeysThatCollapseToTheSameSymbol() {
+        var bindings = new IdentityHashMap<Object, Object>();
+        bindings.put(new Object(), "first");
+        bindings.put(new Object(), "second");
+        var graph = OM.Graph(OM.Nodes(), new LinkedHashMap<>(), bindings);
+        var adapter = new OMNodeGraphs.Adapter() {
+            public OMNodeGraphs.Symbol symbol(String field, Object value) {
+                return new OMNodeGraphs.Symbol("external", "shared");
+            }
+        };
+
+        var failure = assertThrows(IllegalArgumentException.class, () -> OMNodeGraphs.freeze(graph, adapter));
+        assertTrue(failure.getMessage().contains("Identity-map"));
+    }
+
     static class InsertionMap<K,V> extends LinkedHashMap<K,V> implements SortedMap<K,V> {
         public SortedMap<K,V> reversed() { throw new UnsupportedOperationException(); }
         public Comparator<? super K> comparator() { return null; }

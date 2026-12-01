@@ -1,7 +1,7 @@
 package asg.asts;
 
 import asg.asts.ast.*;
-import com.google.common.collect.HashMultimap;
+import com.google.common.collect.LinkedHashMultimap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
@@ -13,24 +13,25 @@ import java.util.Map.Entry;
 public class Generator {
 
 
-    private Multimap<CaseDef, AstBaseTypeDefinition> baseTypes = HashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directChildTypes = HashMultimap.create();
+    private Multimap<CaseDef, AstBaseTypeDefinition> baseTypes = LinkedHashMultimap.create();
+    private Multimap<AstEntityDefinition, AstEntityDefinition> directChildTypes = LinkedHashMultimap.create();
 
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directParentType = HashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directSubTypes = HashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directSuperTypes = HashMultimap.create();
-    private Multimap<AstBaseTypeDefinition, CaseDef> interfaceTypes = HashMultimap.create();
+    private Multimap<AstEntityDefinition, AstEntityDefinition> directParentType = LinkedHashMultimap.create();
+    private Multimap<AstEntityDefinition, AstEntityDefinition> directSubTypes = LinkedHashMultimap.create();
+    private Multimap<AstEntityDefinition, AstEntityDefinition> directSuperTypes = LinkedHashMultimap.create();
+    private Multimap<AstBaseTypeDefinition, CaseDef> interfaceTypes = LinkedHashMultimap.create();
     private String mainName;
     private String packageName;
     private Program prog;
-    private Multimap<AstEntityDefinition, AstEntityDefinition> transientChildTypes = HashMultimap.create();
+    private Multimap<AstEntityDefinition, AstEntityDefinition> transientChildTypes = LinkedHashMultimap.create();
     private Multimap<AstEntityDefinition, AstEntityDefinition> transientSubTypes;
     private Multimap<AstEntityDefinition, AstEntityDefinition> transientSuperTypes;
 
     private Map<String, Parameter> parameters = Maps.newLinkedHashMap();
     private final FileGenerator fileGenerator;
     private String typePrefix;
-    private CaseDef commonSuperType;
+    private final CaseDef commonSuperType = new CaseDef("Element");
+    private final boolean circularAttributes;
 
 
     public Generator(FileGenerator fileGenerator, Program prog, String p_outputFolder) {
@@ -40,6 +41,7 @@ public class Generator {
         this.typePrefix = prog.getTypePrefix();
         this.packageName = prog.getPackageName();
         this.mainName = prog.getFactoryName();
+        this.circularAttributes = prog.attrDefs.stream().anyMatch(a -> a.circular != null && a.parameters == null);
         for (String counted : prog.countedTypes) {
             if (prog.constructorDefs.stream().noneMatch(c -> c.getName().equals(counted))) {
                 throw new Error("The modification counts name " + counted + ", which is not a constructor of the spec.");
@@ -79,12 +81,12 @@ public class Generator {
     private void addOwnedTypes(Deque<AstEntityDefinition> pending, AstEntityDefinition type) {
         if (type instanceof ConstructorDef constructor) {
             for (Parameter parameter : constructor.parameters) {
-                if (!parameter.isRef && prog.hasElement(parameter.getTyp())) pending.addLast(prog.getElement(parameter.getTyp()));
+                if (!parameter.isRef && isGeneratedTyp(parameter.getTyp())) pending.addLast(nodeType(parameter.getTyp()));
             }
         } else if (type instanceof ListDef list) {
-            if (!list.ref && prog.hasElement(list.itemType)) pending.addLast(prog.getElement(list.itemType));
+            if (!list.ref && isGeneratedTyp(list.itemType)) pending.addLast(nodeType(list.itemType));
         } else if (type instanceof CaseDef cases) {
-            for (Alternative alternative : cases.alternatives) pending.addLast(prog.getElement(alternative.name));
+            for (Alternative alternative : cases.alternatives) pending.addLast(nodeType(alternative.name));
         }
     }
 
@@ -94,23 +96,6 @@ public class Generator {
         return countsModifications() ? "        " + getTreeUtilType() + ".modified(this" + (source ? ", 2" : "") + ");\n" : "";
     }
 
-
-    private void caclulateCaseDefBaseTypes(CaseDef caseDef) {
-        if (baseTypes.containsKey(caseDef)) {
-            return; // already calculated
-        }
-        for (AstEntityDefinition sub : directSubTypes.get(caseDef)) {
-            if (sub instanceof AstBaseTypeDefinition) {
-                baseTypes.put(caseDef, (AstBaseTypeDefinition) sub);
-            } else if (sub instanceof CaseDef) {
-                CaseDef caseDef2 = (CaseDef) sub;
-                caclulateCaseDefBaseTypes(caseDef2);
-                for (AstBaseTypeDefinition sub2 : baseTypes.get(caseDef2)) {
-                    baseTypes.put(caseDef, sub2);
-                }
-            }
-        }
-    }
 
     private Set<Parameter> calculateAttributes(CaseDef c) {
         Set<Parameter> commonAttributes = null;
@@ -140,13 +125,13 @@ public class Generator {
         for (ConstructorDef c : prog.constructorDefs) {
             for (Parameter a : c.parameters) {
                 if (!a.isRef) {
-                    addContainmentInfo(c, prog.getElement(a.getTyp()));
+                    addContainmentInfo(c, nodeType(a.getTyp()));
                 }
             }
         }
         for (ListDef l : prog.listDefs) {
             if (!l.ref) {
-                addContainmentInfo(l, prog.getElement(l.itemType));
+                addContainmentInfo(l, nodeType(l.itemType));
             }
         }
 
@@ -154,11 +139,11 @@ public class Generator {
     }
 
     private void calculateTransientChildTypes() {
-        transientChildTypes = HashMultimap.create();
+        transientChildTypes = LinkedHashMultimap.create();
         transientChildTypes.putAll(directChildTypes);
         boolean changed;
         do {
-            HashMultimap<AstEntityDefinition, AstEntityDefinition> newTransitions = HashMultimap.create();
+            var newTransitions = LinkedHashMultimap.<AstEntityDefinition, AstEntityDefinition>create();
             for (Entry<AstEntityDefinition, AstEntityDefinition> e : transientChildTypes.entries()) {
                 AstEntityDefinition parent = e.getKey();
                 AstEntityDefinition child = e.getValue();
@@ -199,8 +184,10 @@ public class Generator {
 
     private void calculateSubTypes() {
         List<String> undefined = new ArrayList<>();
+        List<CaseDef> cases = new ArrayList<>(prog.caseDefs);
+        cases.add(commonSuperType);
 
-        for (CaseDef caseDef : prog.caseDefs) {
+        for (CaseDef caseDef : cases) {
             for (Alternative alt : caseDef.alternatives) {
                 AstEntityDefinition subType = prog.getElement(alt.name);
                 if (subType == null) {
@@ -219,20 +206,23 @@ public class Generator {
             throw new IllegalStateException(msg);
         }
 
-        // calculate base types of interfaces:
-        for (CaseDef caseDef : prog.caseDefs) {
-            caclulateCaseDefBaseTypes(caseDef);
-        }
-
-        // calculate interfaces for base types:
-        for (CaseDef caseDef : prog.caseDefs) {
-            for (AstBaseTypeDefinition base : baseTypes.get(caseDef)) {
-                interfaceTypes.put(base, caseDef);
-            }
-        }
-
         transientSubTypes = transientClosure(directSubTypes);
         transientSuperTypes = transientClosure(directSuperTypes);
+        List<String> cyclicCases = prog.caseDefs.stream()
+                .filter(c -> transientSubTypes.containsEntry(c, c))
+                .map(CaseDef::getName).toList();
+        if (!cyclicCases.isEmpty()) {
+            throw new IllegalArgumentException("Cyclic AST case inheritance: " + String.join(", ", cyclicCases));
+        }
+
+        for (CaseDef caseDef : cases) {
+            for (AstEntityDefinition subtype : transientSubTypes.get(caseDef)) {
+                if (subtype instanceof AstBaseTypeDefinition base) {
+                    baseTypes.put(caseDef, base);
+                    interfaceTypes.put(base, caseDef);
+                }
+            }
+        }
     }
 
     private void createMatchMethods(AstBaseTypeDefinition c, StringBuilder sb) {
@@ -249,6 +239,7 @@ public class Generator {
     }
 
     public void generate() {
+        validateGeneratedNames();
         for (ConstructorDef constructor : prog.constructorDefs) for (Parameter parameter : constructor.parameters) {
             TypeUse type=TypeUse.parse(parameter.getTyp());
             if(parameter.isTracked()) type.validateTracked(constructor.getName()+"."+parameter.name,parameter.isRef);
@@ -281,15 +272,43 @@ public class Generator {
         generateTrackedMetadata();
         generateRuntime("NodeGraphs");
         generateRuntime("NodeOwnership");
+        if (circularAttributes) generateRuntime("CircularAttributes");
         StringBuilder codec = new StringBuilder();
         printProlog(codec);
-        new NodeCodecGenerator(prog, this::printType, this::hasField).write(codec);
+        new NodeCodecGenerator(prog, this::printType, this::isGeneratedTyp, this::hasField).write(codec);
         fileGenerator.createFile(typePrefix + "NodeCodec.java", codec);
 
     }
 
+    private void validateGeneratedNames() {
+        Set<String> names = new HashSet<>();
+        for (String builtIn : List.of(getCommonSupertypeType(), getTreeUtilType(), "AsgList", "CyclicDependencyError",
+                typePrefix + "NodeGraphs", typePrefix + "NodeOwnership", typePrefix + "NodeCodec",
+                toFirstUpper(prog.getFactoryName()))) {
+            registerGeneratedName(names, builtIn);
+        }
+        if (circularAttributes) registerGeneratedName(names, typePrefix + "CircularAttributes");
+        if (usesTrackedMetadata()) registerGeneratedName(names, typePrefix + "TrackedMetadata");
+        for (CaseDef definition : prog.caseDefs) registerGeneratedName(names, definition.getName(typePrefix));
+        for (ConstructorDef definition : prog.constructorDefs) {
+            registerGeneratedName(names, definition.getName(typePrefix));
+            registerGeneratedName(names, definition.getName(typePrefix) + "Impl");
+        }
+        for (ListDef definition : prog.listDefs) {
+            if (!isGeneratedTyp(definition.itemType)) {
+                throw new IllegalArgumentException("Undefined item type " + definition.itemType + " for list " + definition.getName());
+            }
+            registerGeneratedName(names, definition.getName(typePrefix));
+            registerGeneratedName(names, definition.getName(typePrefix) + "Impl");
+        }
+    }
+
+    private static void registerGeneratedName(Set<String> names, String name) {
+        if (!names.add(name)) throw new IllegalArgumentException("Generated type name collision: " + name);
+    }
+
     private void createFakeSuperclass() {
-        commonSuperType = new CaseDef("Element");
+        commonSuperType.alternatives.clear();
         for (CaseDef d : prog.caseDefs) {
             commonSuperType.addAlternative(d.getName());
         }
@@ -299,7 +318,6 @@ public class Generator {
         for (ListDef d : prog.listDefs) {
             commonSuperType.addAlternative(d.getName());
         }
-        prog.caseDefs.add(commonSuperType);
     }
 
 
@@ -424,7 +442,7 @@ public class Generator {
             sb.append("        if (!(").append(comparison).append(")) return false;\n");
         }
         for (Parameter p : c.parameters) {
-            if (prog.hasElement(p.getTyp()) && !p.isRef) {
+            if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                 sb.append("        if (!this.").append(p.name).append(".zzStructuralEquals(target.get").append(toFirstUpper(p.name))
                         .append("(), depth + 1)) return false;\n");
             }
@@ -436,13 +454,13 @@ public class Generator {
     private void createReferenceRepairMethods(AstBaseTypeDefinition c, StringBuilder sb) {
         List<Parameter> params=c instanceof ConstructorDef constructor ? constructor.parameters : List.of();
         boolean referenceItems=c instanceof ListDef list && list.ref;
-        List<Parameter> refs=params.stream().filter(p->p.isRef && prog.hasElement(p.getTyp())).toList();
+        List<Parameter> refs=params.stream().filter(p->p.isRef && isGeneratedTyp(p.getTyp())).toList();
         List<Parameter> metadata=params.stream().filter(this::metadataForRepair).toList();
         List<FieldDef> fields=prog.fieldDefs.stream().filter(f->hasField(c,f) && fieldForRepair(f)).toList();
         // A selected opaque field can alias any tracked container, including one whose static type
         // cannot hold references. Repair the whole metadata alias domain, importing tracked fields first.
         if(!metadata.isEmpty() || !fields.isEmpty()) {
-            metadata=params.stream().filter(p->!p.isRef && !prog.hasElement(p.getTyp()) && !JavaTypes.primitiveTypes.contains(p.getTyp()) && !p.getTyp().equals("String")).toList();
+            metadata=params.stream().filter(p->!p.isRef && !isGeneratedTyp(p.getTyp()) && !JavaTypes.primitiveTypes.contains(p.getTyp()) && !p.getTyp().equals("String")).toList();
             fields=prog.fieldDefs.stream().filter(f->hasField(c,f) && (!JavaTypes.primitiveTypes.contains(f.getFieldType()) && !f.getFieldType().equals("String"))).toList();
         }
         if(!referenceItems && refs.isEmpty() && metadata.isEmpty() && fields.isEmpty()) return;
@@ -481,10 +499,10 @@ public class Generator {
     }
 
     private boolean metadataForRepair(Parameter p) {
-        return !p.isRef && !prog.hasElement(p.getTyp()) && !JavaTypes.primitiveTypes.contains(p.getTyp()) && !p.getTyp().equals("String") && (prog.getMetadataAdapter()!=null || TypeUse.parse(p.getTyp()).containsNode(prog));
+        return !p.isRef && !isGeneratedTyp(p.getTyp()) && !JavaTypes.primitiveTypes.contains(p.getTyp()) && !p.getTyp().equals("String") && (prog.getMetadataAdapter()!=null || TypeUse.parse(p.getTyp()).containsNode(this::isGeneratedTyp));
     }
     private boolean fieldForRepair(FieldDef f) {
-        return !JavaTypes.primitiveTypes.contains(f.getFieldType()) && !f.getFieldType().equals("String") && (prog.getMetadataAdapter()!=null || TypeUse.parse(f.getFieldType()).containsNode(prog));
+        return !JavaTypes.primitiveTypes.contains(f.getFieldType()) && !f.getFieldType().equals("String") && (prog.getMetadataAdapter()!=null || TypeUse.parse(f.getFieldType()).containsNode(this::isGeneratedTyp));
     }
 
     private void lazyMetadataMapper(StringBuilder sb) {
@@ -498,12 +516,12 @@ public class Generator {
     private List<String> fieldComparisons(ConstructorDef c, String leftPrefix, String rightPrefix) {
         List<String> comparisons = new ArrayList<>();
         for (Parameter p : c.parameters) {
-            if (p.isIgnoreEquality() || (prog.hasElement(p.getTyp()) && !p.isRef)) continue;
+            if (p.isIgnoreEquality() || (isGeneratedTyp(p.getTyp()) && !p.isRef)) continue;
             String leftExpr = leftPrefix + "get" + toFirstUpper(p.name) + "()";
             String rightExpr = rightPrefix + "get" + toFirstUpper(p.name) + "()";
             if (p.isTracked()) {
                 comparisons.add(typePrefix + "TrackedMetadata.equal(" + leftExpr + ", " + rightExpr + ")");
-            } else if (p.isRef && prog.hasElement(p.getTyp())) {
+            } else if (p.isRef && isGeneratedTyp(p.getTyp())) {
                 comparisons.add(leftExpr + " == " + rightExpr);
             } else {
                 comparisons.add(equalityExpression(leftExpr, rightExpr, p.getTyp()));
@@ -521,10 +539,13 @@ public class Generator {
         fileGenerator.createFile(typePrefix+name+".java",out);
     }
 
-    private void generateTrackedMetadata() {
-        boolean needed = prog.constructorDefs.stream().anyMatch(c -> c.parameters.stream().anyMatch(Parameter::isTracked))
+    private boolean usesTrackedMetadata() {
+        return prog.constructorDefs.stream().anyMatch(c -> c.parameters.stream().anyMatch(Parameter::isTracked))
             || prog.fieldDefs.stream().anyMatch(FieldDef::isTracked);
-        if (!needed) return;
+    }
+
+    private void generateTrackedMetadata() {
+        if (!usesTrackedMetadata()) return;
         StringBuilder out = new StringBuilder();
         printProlog(out);
         try (var source = Generator.class.getResourceAsStream("/asg/asts/TrackedMetadata.java.template")) {
@@ -611,100 +632,61 @@ public class Generator {
     }
 
     private void createAttributeImpl(AstBaseTypeDefinition c, StringBuilder sb) {
-        int count = cachedAttributes(c).size();
+        List<AttributeDef> cached = cachedAttributes(c);
+        int count = cached.size();
         for (int word = 0; word * 32 < count; word++) {
             sb.append("    private ").append(attributeStateType(count, word)).append(" zzattrStates").append(word).append(";\n");
         }
         int index = 0;
         for (AttributeDef attr : prog.attrDefs) {
-
-            if (hasAttribute(c, attr)) {
-                if (attr.parameters == null) {
-                    int stateIndex = index++;
-                    String state = attributeState(count, stateIndex);
-                    sb.append("// circular = ").append(attr.circular).append("\n");
-                    if (attr.circular == null) {
-                        // ---------- NON-CIRCULAR CACHED ATTRIBUTE ----------
-                        // State: 0 = uncached, 1 = computing (cycle), 2 = cached
-                        sb.append("    private ").append(attr.returns).append(" zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("    /** ").append(attr.comment).append("*/\n");
-                        sb.append("    public ").append(attr.returns).append(" ").append(attr.attr).append("() {\n");
-                        sb.append("        int s = ").append(state).append(";\n");
-                        sb.append("        if (s == 2) return zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("        if (s == 1) throw new CyclicDependencyError(this, \"").append(attr.attr).append("\");\n");
-                        setAttributeState(sb, "        ", count, stateIndex, 1);
-                        sb.append("        zzattr_").append(attr.attr).append("_cache = ")
-                                .append(attr.implementedBy).append("((")
-                                .append(c.getName(typePrefix)).append(")this);\n");
-                        setAttributeState(sb, "        ", count, stateIndex, 2);
-                        sb.append("        return zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("    }\n");
-                    } else {
-                        // ---------- CIRCULAR (FIXPOINT) CACHED ATTRIBUTE ----------
-                        // States: 0 = uninitialized, 1 = iterating, 2 = fixed, 3 = touched-during-iteration
-                        sb.append("    private ").append(attr.returns).append(" zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("    /** ").append(attr.comment).append("*/\n");
-                        sb.append("    public ").append(attr.returns).append(" ").append(attr.attr).append("() {\n");
-                        sb.append("        int s = ").append(state).append(";\n");
-                        sb.append("        if (s == 2) {\n");
-                        sb.append("            return zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("        }\n");
-                        sb.append("        if (s == 1 || s == 3) {\n");
-                        sb.append("            // Mark that we were queried during iteration\n");
-                        setAttributeState(sb, "            ", count, stateIndex, 3);
-                        sb.append("            return zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("        }\n");
-                        sb.append("        // Initialize and iterate to a fixpoint\n");
-                        setAttributeState(sb, "        ", count, stateIndex, 1);
-                        sb.append("        zzattr_").append(attr.attr).append("_cache = ").append(attr.circular).append("();\n");
-                        sb.append("        while (true) {\n");
-                        sb.append("            ").append(attr.returns).append(" r = ")
-                                .append(attr.implementedBy).append("((")
-                                .append(c.getName(typePrefix)).append(")this);\n");
-                        sb.append("            if ((").append(state).append(") == 3) {\n");
-                        sb.append("                // Another access happened during iteration -> keep iterating until stable\n");
-                        sb.append("                if (!(").append(equalityExpression(
-                                "zzattr_" + attr.attr + "_cache", "r", attr.returns)).append(")) {\n");
-                        sb.append("                    zzattr_").append(attr.attr).append("_cache = r;\n");
-                        sb.append("                    // continue loop\n");
-                        sb.append("                } else {\n");
-                        sb.append("                    // Stabilized after re-entrancy\n");
-                        sb.append("                    break;\n");
-                        sb.append("                }\n");
-                        sb.append("            } else {\n");
-                        sb.append("                // Normal iteration step\n");
-                        sb.append("                if (!(").append(equalityExpression(
-                                "zzattr_" + attr.attr + "_cache", "r", attr.returns)).append(")) {\n");
-                        sb.append("                    zzattr_").append(attr.attr).append("_cache = r;\n");
-                        sb.append("                    // continue loop\n");
-                        sb.append("                } else {\n");
-                        sb.append("                    break;\n");
-                        sb.append("                }\n");
-                        sb.append("            }\n");
-                        sb.append("            // Reset to 'iterating' for the next step (clears the 3-marker if it was set)\n");
-                        setAttributeState(sb, "            ", count, stateIndex, 1);
-                        sb.append("        }\n");
-                        setAttributeState(sb, "        ", count, stateIndex, 2);
-                        sb.append("        return zzattr_").append(attr.attr).append("_cache;\n");
-                        sb.append("    }\n");
-                    }
-                } else {
-                    // ---------- PARAMETERIZED (NON-CACHED) ATTRIBUTE ----------
-                    sb.append("    /** ").append(attr.comment).append("*/\n");
-                    sb.append("    public ").append(attr.returns).append(" ").append(attr.attr)
-                            .append("(").append(printParams(attr.parameters)).append(") {\n");
-                    if (attr.returns.equals("void")) {
-                        sb.append("        ").append(attr.implementedBy).append("((")
-                                .append(c.getName(typePrefix)).append(")this")
-                                .append(printArgs(attr.parameters)).append(");\n");
-                    } else {
-                        sb.append("        return ").append(attr.implementedBy).append("((")
-                                .append(c.getName(typePrefix)).append(")this")
-                                .append(printArgs(attr.parameters)).append(");\n");
-                    }
-                    sb.append("    }\n");
-                }
+            if (!hasAttribute(c, attr)) continue;
+            String returnType = printType(attr.returns);
+            String call = attr.implementedBy + "((" + c.getName(typePrefix) + ")this";
+            if (attr.parameters != null) {
+                sb.append("    /** ").append(attr.comment).append("*/\n");
+                sb.append("    public ").append(returnType).append(" ").append(attr.attr)
+                        .append("(").append(printParams(attr.parameters)).append(") {\n");
+                sb.append("        ").append(attr.returns.equals("void") ? "" : "return ")
+                        .append(call).append(printArgs(attr.parameters)).append(");\n");
+                sb.append("    }\n");
+                continue;
             }
+
+            call += ")";
+            int slot = index++;
+            String cache = "zzattr_" + attr.attr + "_cache";
+            String state = attributeState(count, slot);
+            sb.append("    private ").append(returnType).append(" ").append(cache).append(";\n");
+            sb.append("    /** ").append(attr.comment).append("*/\n");
+            sb.append("    public ").append(returnType).append(" ").append(attr.attr).append("() {\n");
+            sb.append("        int s = ").append(state).append(";\n");
+            sb.append("        if (s == 2) return ").append(cache).append(";\n");
+
+            if (attr.circular != null) {
+                sb.append("        return ").append(typePrefix).append("CircularAttributes.evaluate(this, ").append(slot)
+                        .append(", () -> ").append(attr.circular).append("(), () -> ").append(call)
+                        .append(", value -> {\n");
+                sb.append("            ").append(cache).append(" = value;\n");
+                setAttributeState(sb, "            ", count, slot, 2);
+                sb.append("        });\n");
+            } else {
+                if (circularAttributes) {
+                    sb.append("        if (").append(typePrefix).append("CircularAttributes.active()) return ")
+                            .append(typePrefix).append("CircularAttributes.evaluateOrdinary(this, ").append(slot)
+                            .append(", \"").append(attr.attr).append("\", () -> ").append(call).append(");\n");
+                }
+                sb.append("        if (s == 1) throw new CyclicDependencyError(this, \"").append(attr.attr).append("\");\n");
+                setAttributeState(sb, "        ", count, slot, 1);
+                sb.append("        try {\n");
+                sb.append("            ").append(cache).append(" = ").append(call).append(";\n");
+                setAttributeState(sb, "            ", count, slot, 2);
+                sb.append("            return ").append(cache).append(";\n");
+                sb.append("        } finally {\n");
+                sb.append("            if ((").append(state).append(") == 1) {\n");
+                setAttributeState(sb, "                ", count, slot, 0);
+                sb.append("            }\n        }\n");
+            }
+            sb.append("    }\n");
         }
     }
 
@@ -754,7 +736,7 @@ public class Generator {
                 sb.append("            throw new IllegalArgumentException(\"Element " + p.name + " must not be null.\");\n");
             }
         }
-        List<Parameter> owned=c.parameters.stream().filter(p->!p.isRef && prog.hasElement(p.getTyp())).toList();
+        List<Parameter> owned=c.parameters.stream().filter(p->!p.isRef && isGeneratedTyp(p.getTyp())).toList();
         for(int i=0;i<owned.size();i++) {
             Parameter parameter=owned.get(i);
             sb.append("        "+typePrefix+"NodeOwnership.attach(this, "+parameter.name+");\n");
@@ -783,7 +765,7 @@ public class Generator {
         sb.append("    @Override public "+implType+" zzShallowCopy() {\n        "+implType+" result=new "+implType+"();\n");
         if(trackedMetadata(c)) sb.append("        result.zzmetadataOwner.begin();\n        try {\n");
         for(boolean tracked:List.of(true,false)) {
-            for(Parameter p:c.parameters) if(p.isTracked()==tracked && (p.isRef || !prog.hasElement(p.getTyp()))) {
+            for(Parameter p:c.parameters) if(p.isTracked()==tracked && (p.isRef || !isGeneratedTyp(p.getTyp()))) {
                 if(tracked) sb.append("        result.zzAssign"+toFirstUpper(p.name)+"(this."+p.name+");\n");
                 else {
                     String value="this."+p.name;
@@ -798,7 +780,10 @@ public class Generator {
     }
 
     private String printType(String typ) {
-        return TypeUse.parse(typ).render(name -> prog.hasElement(name) ? prog.getElement(name).getName(typePrefix) : name);
+        return TypeUse.parse(typ).render(name -> {
+            var definition = nodeType(name);
+            return definition == null ? name : definition.getName(typePrefix);
+        });
     }
 
     private String equalityExpression(String left, String right, String type) {
@@ -812,22 +797,11 @@ public class Generator {
 
 
     private boolean isGeneratedTyp(String typ) {
-        for (CaseDef c : prog.caseDefs) {
-            if (c.getName().equals(typ)) {
-                return true;
-            }
-        }
-        for (ConstructorDef c : prog.constructorDefs) {
-            if (c.getName().equals(typ)) {
-                return true;
-            }
-        }
-        for (ListDef c : prog.listDefs) {
-            if (c.getName().equals(typ)) {
-                return true;
-            }
-        }
-        return false;
+        return nodeType(typ) != null;
+    }
+
+    private AstEntityDefinition nodeType(String name) {
+        return name.equals(commonSuperType.getName()) ? commonSuperType : prog.getElement(name);
     }
 
     private void createGetSetParentMethods(StringBuilder sb) {
@@ -893,7 +867,7 @@ public class Generator {
     private void createGetterAndSetterMethods(ConstructorDef c, StringBuilder sb) {
         if (sourceRevisions()) {
             sb.append("    @Override public boolean zzSourceChild(").append(getCommonSupertypeType()).append(" child) { return false");
-            for (Parameter p : c.parameters) if (p.isSource() && !p.isRef && prog.hasElement(p.getTyp())) sb.append(" || child == this.").append(p.name);
+            for (Parameter p : c.parameters) if (p.isSource() && !p.isRef && isGeneratedTyp(p.getTyp())) sb.append(" || child == this.").append(p.name);
             sb.append("; }\n");
         }
         for (Parameter p : c.parameters) {
@@ -929,7 +903,7 @@ public class Generator {
         sb.append("        switch (i) {\n");
         int childCount = 0;
         for (Parameter p : c.parameters) {
-            if (prog.hasElement(p.getTyp()) && !p.isRef) {
+            if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                 sb.append("            case " + childCount + ": return " + p.name + ";\n");
                 childCount++;
             }
@@ -946,7 +920,7 @@ public class Generator {
         sb.append("        switch (i) {\n");
         int childCount = 0;
         for (Parameter p : c.parameters) {
-            if (prog.hasElement(p.getTyp()) && !p.isRef) {
+            if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                 sb.append("            case " + childCount + ": oldElem = " + p.name + "; set" + toFirstUpper(p.name) + "((" + printType(p.getTyp()) + ") newElem); return oldElem;\n");
                 childCount++;
             }
@@ -961,7 +935,7 @@ public class Generator {
         sb.append("    @Override\n");
         sb.append("    public void forEachElement(java.util.function.Consumer<? super " + getCommonSupertypeType() + "> action) {\n");
         for (Parameter p : c.parameters) {
-            if (prog.hasElement(p.getTyp()) && !p.isRef) {
+            if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                 sb.append("        action.accept(this." + p.name + ");\n");
             }
         }
@@ -987,7 +961,7 @@ public class Generator {
                 .append(treeUtil).append(".copy(this, false);\n");
         sb.append("        ").append(implType).append(" result = zzShallowCopy();\n");
         for (Parameter p : c.parameters) {
-            if (prog.hasElement(p.getTyp()) && !p.isRef) {
+            if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                 sb.append("        result.").append(p.name).append(" = (").append(printType(p.getTyp())).append(") this.")
                         .append(p.name).append(".zzCopy(depth + 1);\n");
                 sb.append("        result.").append(p.name).append(".setParent(result);\n");
@@ -1166,21 +1140,20 @@ public class Generator {
                 if (contained instanceof ConstructorDef) {
                     ConstructorDef cconst = (ConstructorDef) contained;
                     for (Parameter p : cconst.parameters) {
-                        if (prog.hasElement(p.getTyp()) && !p.isRef) {
+                        if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                             String child = toFirstLower(c.getName()) + ".get" + toFirstUpper(p.name) + "()";
-                            if (prog.getElement(p.getTyp()) instanceof ListDef) {
+                            if (nodeType(p.getTyp()) instanceof ListDef list) {
                                 sb.append("          {\n");
                                 sb.append("              ").append(printType(p.getTyp())).append(" zzList = ").append(child).append(";\n");
                                 sb.append("              if (visitsLists) zzList.accept(this);\n");
-                                sb.append("              else for (int zzI = 0, zzN = zzList.size(); zzI < zzN; zzI++) zzList.get(zzI).accept(this);\n");
+                                if (!list.ref) sb.append("              else for (int zzI = 0, zzN = zzList.size(); zzI < zzN; zzI++) zzList.get(zzI).accept(this);\n");
                                 sb.append("          }\n");
                             } else {
                                 sb.append("          " + child + ".accept(this);\n");
                             }
                         }
                     }
-                } else {
-                    ListDef l = ((ListDef) contained);
+                } else if (contained instanceof ListDef list && !list.ref) {
                     String listName = toFirstLower(c.getName());
                     sb.append("          for (int i = 0, n = ").append(listName).append(".size(); i < n; i++) {\n");
                     sb.append("              ").append(listName).append(".get(i).accept(this);\n");
@@ -1201,7 +1174,7 @@ public class Generator {
         sb.append("            while (!stack.isEmpty()) {\n");
         sb.append("                ").append(getCommonSupertypeType()).append(" elem = stack.pop();\n");
         sb.append("                elem.accept(this);\n");
-        sb.append("                for (int i = elem.size() - 1; i >= 0; i--) stack.push(elem.get(i));\n");
+        sb.append("                if (!elem.zzReferenceItems()) for (int i = elem.size() - 1; i >= 0; i--) stack.push(elem.get(i));\n");
         sb.append("            }\n");
         sb.append("        }\n");
         for (AstEntityDefinition contained : defs) {
@@ -1255,18 +1228,21 @@ public class Generator {
 
 
         for (ListDef l : prog.listDefs) {
-            sb.append("    public static " + l.getName(typePrefix) + " " + l.getName() + "(" + printType(l.itemType) + " ... elements ) {\n");
-            sb.append("        " + l.getName(typePrefix) + " l = new " + l.getName(typePrefix) + "Impl();\n");
-            sb.append("        l.ensureCapacity(elements.length);\n");
-            sb.append("        for (int i = 0; i < elements.length; i++) l.add(elements[i]);\n");
-            sb.append("        return l;\n");
+            String itemType = printType(l.itemType);
+            String listType = l.getName(typePrefix);
+            sb.append("    public static " + listType + " " + l.getName() + "(" + itemType + " ... elements ) {\n");
+            sb.append("        return " + l.getName() + "(Arrays.asList(elements));\n");
             sb.append("    }\n");
 
-
-            sb.append("    public static " + l.getName(typePrefix) + " " + l.getName() + "(Iterable<" + printType(l.itemType) + "> elements ) {\n");
-            sb.append("        " + l.getName(typePrefix) + " l = new " + l.getName(typePrefix) + "Impl();\n");
-            sb.append("        if (elements instanceof Collection) l.addAll((Collection<? extends " + printType(l.itemType) + ">) elements);\n");
-            sb.append("        else for (" + printType(l.itemType) + " elem : elements) l.add(elem);\n");
+            sb.append("    public static " + listType + " " + l.getName() + "(Iterable<" + itemType + "> elements ) {\n");
+            sb.append("        " + listType + " l = new " + listType + "Impl();\n");
+            sb.append("        if (elements instanceof Collection<" + itemType + "> collection) {\n");
+            sb.append("            l.addAll(collection);\n");
+            sb.append("        } else {\n");
+            sb.append("            List<" + itemType + "> buffered = new ArrayList<>();\n");
+            sb.append("            elements.forEach(buffered::add);\n");
+            sb.append("            l.addAll(buffered);\n");
+            sb.append("        }\n");
             sb.append("        return l;\n");
             sb.append("    }\n");
         }
@@ -1277,10 +1253,6 @@ public class Generator {
     }
 
     private void generateInterfaceType(CaseDef c) {
-        if (c == commonSuperType) {
-            // generated in generateStandardClasses()
-            return;
-        }
         StringBuilder sb = new StringBuilder();
         printProlog(sb);
 
@@ -1363,7 +1335,7 @@ public class Generator {
         for (AttributeDef attr : prog.attrDefs) {
             if (hasAttribute(c, attr)) {
                 sb.append("    /** " + attr.comment + "*/\n");
-                sb.append("    public abstract " + attr.returns + " " + attr.attr + "(" + printParams(attr.parameters) + ");\n");
+                sb.append("    public abstract " + printType(attr.returns) + " " + attr.attr + "(" + printParams(attr.parameters) + ");\n");
             }
         }
     }
@@ -1414,7 +1386,6 @@ public class Generator {
                 .append(l.getName(typePrefix)).append(" {\n ");
 
         createShallowCopyMethod(l, sb);
-        if(l.ref) sb.append("    @Override public boolean zzReferenceItems() { return true; }\n");
         createReferenceRepairMethods(l,sb);
 
 
@@ -1449,7 +1420,7 @@ public class Generator {
         // set method:
         sb.append("    @Override\n");
         sb.append("    public " + getCommonSupertypeType() + " set(int i, " + getCommonSupertypeType() + " newElement) {\n");
-        sb.append("        return ((AsgList<" + printType(l.itemType) + ">) this).set(i, (" + printType(l.itemType) + ") newElement);\n");
+        sb.append("        return super.set(i, (" + printType(l.itemType) + ") newElement);\n");
         sb.append("    }\n\n");
         String listType = l.getName(typePrefix);
         String listImplType = listType + "Impl";
@@ -1540,6 +1511,11 @@ public class Generator {
             first = false;
         }
         sb.append(" {\n");
+        if (l.ref) {
+            sb.append("    @Override public boolean zzReferenceItems() { return true; }\n");
+            sb.append("    @Override public void forEachElement(java.util.function.Consumer<? super ")
+                    .append(getCommonSupertypeType()).append("> action) { Objects.requireNonNull(action); }\n");
+        }
 
         sb.append("    public ").append(l.getName(typePrefix)).append(" copy() {\n");
         sb.append("        return (").append(l.getName(typePrefix)).append(") zzCopy(0);\n");
@@ -1617,7 +1593,7 @@ public class Generator {
                 .append("        while (!stack.isEmpty()) {\n")
                 .append("            ").append(getCommonSupertypeType()).append(" elem = stack.pop();\n")
                 .append("            elem.clearAttributesLocal();\n")
-                .append("            for (int i = elem.size() - 1; i >= 0; i--) stack.push(elem.get(i));\n")
+                .append("            if (!elem.zzReferenceItems()) for (int i = elem.size() - 1; i >= 0; i--) stack.push(elem.get(i));\n")
                 .append("        }\n")
                 .append("    }\n")
                 .append("    void clearAttributesLocal();\n")
@@ -1847,7 +1823,8 @@ public class Generator {
         sb.append("                else {\n");
         sb.append("                    int index = state.index++;\n");
         sb.append("                    tasks.push(state);\n");
-        sb.append("                    tasks.push(state.list.get(index));\n");
+        sb.append("                    var item = state.list.get(index);\n");
+        sb.append("                    tasks.push(state.list.zzReferenceItems() ? referenceString(item) : item);\n");
         sb.append("                    if (index > 0) tasks.push(\", \");\n");
         sb.append("                }\n");
         sb.append("            }\n");
@@ -1872,9 +1849,9 @@ public class Generator {
                     for (int i = c.parameters.size() - 1; i >= 0; i--) {
                         Parameter p = c.parameters.get(i);
                         String getter = "value.get" + toFirstUpper(p.name) + "()";
-                        if (prog.hasElement(p.getTyp()) && !p.isRef) {
+                        if (isGeneratedTyp(p.getTyp()) && !p.isRef) {
                             sb.append("            tasks.push(").append(getter).append(");\n");
-                        } else if (prog.hasElement(p.getTyp())) {
+                        } else if (isGeneratedTyp(p.getTyp())) {
                             sb.append("            tasks.push(referenceString(").append(getter).append("));\n");
                         } else {
                             sb.append("            tasks.push(String.valueOf(").append(getter).append("));\n");
@@ -1955,7 +1932,7 @@ public class Generator {
      * calculates the transient closure of a multimap
      */
     private <T> Multimap<T, T> transientClosure(Multimap<T, T> start) {
-        Multimap<T, T> result = HashMultimap.create();
+        Multimap<T, T> result = LinkedHashMultimap.create();
         for (Entry<T, T> e : start.entries()) {
             if (e.getKey() != null && e.getValue() != null) {
                 result.put(e.getKey(), e.getValue());
@@ -1964,7 +1941,7 @@ public class Generator {
 
         boolean changed;
         do {
-            Multimap<T, T> changes = HashMultimap.create();
+            Multimap<T, T> changes = LinkedHashMultimap.create();
             for (Entry<T, T> e1 : result.entries()) {
                 T v = e1.getValue();
                 if (v == null) continue;

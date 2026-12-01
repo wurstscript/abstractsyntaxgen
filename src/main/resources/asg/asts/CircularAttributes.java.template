@@ -1,0 +1,96 @@
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/** Evaluates all circular attributes reached from a request before publishing their caches. */
+final class __PREFIX__CircularAttributes {
+    private static final ThreadLocal<Evaluation> CURRENT = new ThreadLocal<>();
+
+    private __PREFIX__CircularAttributes() {}
+
+    static boolean active() {
+        return CURRENT.get() != null;
+    }
+
+    static <T> T evaluateOrdinary(__PREFIX__Element node, int slot, String name, Supplier<T> compute) {
+        var attributes = CURRENT.get().ordinary.computeIfAbsent(node, ignored -> new HashSet<>());
+        if (!attributes.add(slot)) throw new CyclicDependencyError(node, name);
+        try {
+            return compute.get();
+        } finally {
+            attributes.remove(slot);
+        }
+    }
+
+    static <T> T evaluate(__PREFIX__Element node, int slot, Supplier<T> initial, Supplier<T> compute, Consumer<T> cache) {
+        Evaluation evaluation = CURRENT.get();
+        if (evaluation != null) {
+            return evaluation.read(node, slot, initial, compute, cache);
+        }
+
+        evaluation = new Evaluation();
+        CURRENT.set(evaluation);
+        try {
+            T result;
+            do {
+                evaluation.round++;
+                evaluation.changed = false;
+                result = evaluation.read(node, slot, initial, compute, cache);
+            } while (evaluation.changed);
+            evaluation.publish();
+            return result;
+        } finally {
+            CURRENT.remove();
+        }
+    }
+
+    private static final class Evaluation {
+        final Map<__PREFIX__Element, Map<Integer, Entry<?>>> entries = new IdentityHashMap<>();
+        final Map<__PREFIX__Element, Set<Integer>> ordinary = new IdentityHashMap<>();
+        long round;
+        boolean changed;
+
+        @SuppressWarnings("unchecked")
+        <T> T read(__PREFIX__Element node, int slot, Supplier<T> initial, Supplier<T> compute, Consumer<T> cache) {
+            var attributes = entries.computeIfAbsent(node, ignored -> new HashMap<>());
+            // A slot has one generated type on a given node.
+            Entry<T> entry = (Entry<T>) attributes.computeIfAbsent(slot, ignored -> new Entry<>(initial.get(), cache));
+            if (entry.round == round) return entry.value;
+            entry.round = round;
+            T next;
+            try {
+                next = compute.get();
+            } catch (RuntimeException | Error failure) {
+                entry.round = 0;
+                throw failure;
+            }
+            if (!Objects.equals(entry.value, next)) {
+                entry.value = next;
+                changed = true;
+            }
+            return entry.value;
+        }
+
+        void publish() {
+            for (var attributes : entries.values()) {
+                for (Entry<?> entry : attributes.values()) {
+                    if (entry.round == round) entry.publish();
+                }
+            }
+        }
+    }
+
+    private static final class Entry<T> {
+        T value;
+        final Consumer<T> cache;
+        long round;
+
+        Entry(T value, Consumer<T> cache) {
+            this.value = value;
+            this.cache = cache;
+        }
+
+        void publish() {
+            cache.accept(value);
+        }
+    }
+}

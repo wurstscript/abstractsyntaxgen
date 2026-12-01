@@ -22,4 +22,15 @@ public class CacheAttributes {
         return element.circularTwice() | element.circularTwice();
     }
     public static Object object(CPCached element) { calls++; return new Object(); }
+    public static int retry(CPNode node) {
+        if (node.getNumber() == 0) throw new IllegalStateException("missing input");
+        return node.getNumber();
+    }
+    public static int zero() { return 0; }
+    public static int circularA(CPNode node) {
+        if (node.getNumber() == 0) throw new IllegalStateException("missing input");
+        return Math.max(node.circularInput(), node.getNumber());
+    }
+    public static int circularB(CPNode node) { return node.circularA(); }
+    public static int circularInput(CPNode node) { return node.circularB(); }
 }

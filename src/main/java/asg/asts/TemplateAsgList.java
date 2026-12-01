@@ -47,7 +47,7 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
 
     private void buildIdentityIndex() {
         identityIndex = new IdentityHashMap<>(Math.max(4, size));
-        for (int i=0, n=size; i<n; i++) identityIndex.put(at(i), i);
+        for (int i=0, n=size; i<n; i++) identityIndex.putIfAbsent(at(i), i);
     }
 
     /** The position of the element, compared by identity, or -1. */
@@ -105,16 +105,10 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
             throw failure;
         }
     }
-    private Set<?> membershipSet(Collection<?> elements) {
-        if (elements instanceof Set<?>) return (Set<?>) elements;
-        HashSet<Object> result = new HashSet<>(Math.max(4, elements.size()));
-        if (elements instanceof List<?>) {
-            List<?> source = (List<?>) elements;
-            for (int i=0, n=source.size(); i<n; i++) result.add(source.get(i));
-        } else {
-            result.addAll(elements);
-        }
-        return result;
+    private Collection<?> membership(Collection<?> elements) {
+        Objects.requireNonNull(elements);
+        // Lists use equals. Other collections can have their own membership rules.
+        return elements instanceof List<?> ? new HashSet<>(elements) : elements;
     }
 
     // -------- core add/remove ----------
@@ -221,9 +215,13 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
         if (c.isEmpty()) return false;
         Object[] prepared = prepareAll(c);
         int count = prepared.length;
-        reserve(count);
-        System.arraycopy(elems, pos, elems, pos + count, size - pos);
-        System.arraycopy(prepared, 0, elems, pos, count);
+        if (elems == NO_ELEMENTS) {
+            elems = prepared;
+        } else {
+            reserve(count);
+            System.arraycopy(elems, pos, elems, pos + count, size - pos);
+            System.arraycopy(prepared, 0, elems, pos, count);
+        }
         size += count;
         structureChanged();
         return true;
@@ -425,13 +423,13 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
 
     @Override public boolean removeAll(Collection<?> c) {
         if (c.isEmpty()) return false;
-        final Set<?> set = membershipSet(c);
-        return removeMatching(t -> set.contains(t));
+        var members = membership(c);
+        return removeMatching(members::contains);
     }
 
     @Override public boolean retainAll(Collection<?> c) {
-        final Set<?> set = membershipSet(c);
-        return removeMatching(t -> !set.contains(t));
+        var members = membership(c);
+        return removeMatching(t -> !members.contains(t));
     }
 
     @Override public boolean removeIf(Predicate<? super T> filter) {
@@ -455,12 +453,18 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
         Objects.requireNonNull(operator);
         for (int i=0, n=size; i<n; i++) set(i, operator.apply(at(i)));
     }
-    @SuppressWarnings("unchecked")
     @Override public void sort(Comparator<? super T> comparator) {
+        sortRange(0, size, comparator);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void sortRange(int from, int to, Comparator<? super T> comparator) {
         zzBeforeChange();
-        T[] sorted=(T[])Arrays.copyOf(elems,size);
-        Arrays.sort(sorted,comparator);
-        System.arraycopy(sorted,0,elems,0,size);
+        int expectedModCount = modCount;
+        T[] sorted = (T[]) Arrays.copyOfRange(elems, from, to);
+        Arrays.sort(sorted, comparator);
+        if (modCount != expectedModCount) throw new ConcurrentModificationException();
+        System.arraycopy(sorted, 0, elems, from, sorted.length);
         structureChanged();
     }
 
@@ -469,16 +473,29 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
     // The part of the list which subList returns keeps the parents right through the list itself
     @Override public List<T> subList(int fromIndex, int toIndex) {
         Objects.checkFromToIndex(fromIndex, toIndex, size);
-        return new SubList(fromIndex, toIndex - fromIndex);
+        return new SubList(null, fromIndex, toIndex - fromIndex);
     }
 
     private final class SubList extends AbstractList<T> implements RandomAccess {
+        private final SubList parent;
         private final int offset;
         private int length;
-        private int expectedModCount = AsgList.this.modCount;
-        SubList(int offset, int length) { this.offset = offset; this.length = length; }
+
+        SubList(SubList parent, int offset, int length) {
+            this.parent = parent;
+            this.offset = offset;
+            this.length = length;
+            modCount = AsgList.this.modCount;
+        }
+
         private void check() {
-            if (AsgList.this.modCount != expectedModCount) throw new ConcurrentModificationException();
+            if (AsgList.this.modCount != modCount) throw new ConcurrentModificationException();
+        }
+        private void recordChange(int delta) {
+            for (SubList view = this; view != null; view = view.parent) {
+                view.length += delta;
+                view.modCount = AsgList.this.modCount;
+            }
         }
         @Override public T get(int index) {
             Objects.checkIndex(index, length);
@@ -487,7 +504,6 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
         }
         @Override public int size() { check(); return length; }
         @Override public T set(int index, T element) {
-        zzBeforeChange();
             Objects.checkIndex(index, length);
             check();
             return AsgList.this.set(offset + index, element);
@@ -496,19 +512,24 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
             if (index < 0 || index > length) throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + length);
             check();
             AsgList.this.add(offset + index, element);
-            length++;
-            expectedModCount = AsgList.this.modCount;
-            this.modCount++;
+            recordChange(1);
         }
         @Override public T remove(int index) {
-        zzBeforeChange();
             Objects.checkIndex(index, length);
             check();
             T removed = AsgList.this.remove(offset + index);
-            length--;
-            expectedModCount = AsgList.this.modCount;
-            this.modCount++;
+            recordChange(-1);
             return removed;
+        }
+        @Override public List<T> subList(int fromIndex, int toIndex) {
+            check();
+            Objects.checkFromToIndex(fromIndex, toIndex, length);
+            return new SubList(this, offset + fromIndex, toIndex - fromIndex);
+        }
+        @Override public void sort(Comparator<? super T> comparator) {
+            check();
+            sortRange(offset, offset + length, comparator);
+            recordChange(0);
         }
     }
 
@@ -553,8 +574,12 @@ abstract class AsgList<T> implements List<T>, RandomAccess {
         elems[index] = newElem;
         if (curr != null) other_clearParent(curr);
         if (identityIndex != null) {
-            identityIndex.remove(curr);
-            identityIndex.put(newElem, index);
+            if (zzOwnsElements()) {
+                identityIndex.remove(curr);
+                identityIndex.put(newElem, index);
+            } else {
+                identityIndex = null; // Another occurrence of either reference can remain in the list.
+            }
         }
         zzModified();
         return true;

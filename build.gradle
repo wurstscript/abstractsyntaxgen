@@ -13,7 +13,6 @@ description = """Abstract Syntax Generator"""
 String genDir = "$projectDir/src-generated"
 def testParseqFiles = fileTree(dir: 'src/test/resources', include: ['test-expr.parseq', 'test-stmt.parseq', 'test-refs.parseq', 'test-inline.parseq', 'test-counted.parseq', 'test-cache.parseq', 'test-mutation-counted.parseq', 'test-mutation-plain.parseq', 'test-nested-counted.parseq', 'test-codec-noprefix.parseq', 'test-owned-metadata.parseq', 'test-list-owned-metadata.parseq'])
 def testGenDir = file("$buildDir/generated/sources/test-ast/java")
-def pkgPattern = ~/package\s+(\S+)\s*;?/
 
 java {
     toolchain {
@@ -21,6 +20,11 @@ java {
     }
 }
 tasks.withType(JavaCompile).configureEach { options.release = 25 }
+def generatorJava = javaToolchains.launcherFor(java.toolchain)
+
+application {
+    mainClass = 'asg.Main'
+}
 
 jar {
     exclude '**/*.parseq'
@@ -60,6 +64,7 @@ tasks.register('generateTestAsts') {
     dependsOn 'compileJava'
 
     inputs.files(testParseqFiles)
+    inputs.files(fileTree(dir: 'src/test/resources', include: '**/*.parseq.g'))
     // the generator itself: a change to its templates has to regenerate what the tests run against
     inputs.files(sourceSets.main.runtimeClasspath)
     outputs.dir(testGenDir)
@@ -72,11 +77,8 @@ tasks.register('generateTestAsts') {
     doLast {
         ExecOperations execOps = project.services.get(ExecOperations)
         testParseqFiles.files.each { File f ->
-            String contents = f.getText('UTF-8')
-            def m = pkgPattern.matcher(contents)
-            String pkg = m.find() ? m.group(1) : ""
-
             execOps.javaexec {
+                executable = generatorJava.get().executablePath.asFile
                 classpath = sourceSets.main.runtimeClasspath
                 mainClass.set('asg.Main')
                 args(f.absolutePath, testGenDir.absolutePath)
@@ -152,7 +154,6 @@ publishing {
             from components.java
             groupId = 'com.github.peterzeller'
             artifactId = 'abstractsyntaxgen'
-            version = '0.3.3'
         }
     }
     repositories {

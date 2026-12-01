@@ -2,6 +2,7 @@ package asg.asts;
 
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** The Java type grammar accepted by parseq, retained structurally for schema contracts. */
 record TypeUse(String name, boolean nullable, List<TypeUse> arguments) {
@@ -34,8 +35,9 @@ record TypeUse(String name, boolean nullable, List<TypeUse> arguments) {
         return (nullable ? "@org.eclipse.jdt.annotation.Nullable " : "")+names.apply(name)
             +(arguments.isEmpty() ? "" : "<"+String.join(", ",arguments.stream().map(a->a.render(names)).toList())+">");
     }
-    boolean containsNode(asg.asts.ast.Program program) {
-        return program.hasElement(name) || name.equals("Object") || name.equals("java.lang.Object") || arguments.stream().anyMatch(a->a.containsNode(program));
+    boolean containsNode(Predicate<String> isNodeType) {
+        return isNodeType.test(name) || name.equals("Object") || name.equals("java.lang.Object")
+                || arguments.stream().anyMatch(a -> a.containsNode(isNodeType));
     }
     void validateTracked(String field, boolean reference) {
         String raw=name.startsWith("java.util.") ? name.substring(10) : name;

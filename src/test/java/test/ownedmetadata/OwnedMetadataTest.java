@@ -5,6 +5,18 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OwnedMetadataTest {
+    @Test void structuralComparisonIsSymmetricForDifferentMapKeySemantics() {
+        var firstKey = new String("key");
+        var secondKey = new String("key");
+        var identity = new IdentityHashMap<String, List<String>>();
+        identity.put(firstKey, List.of("value"));
+        var first = OM.Root(List.of(), identity, Set.of());
+        var second = OM.Root(List.of(), Map.of(secondKey, List.of("value")), Set.of());
+
+        assertFalse(first.structuralEquals(second));
+        assertFalse(second.structuralEquals(first));
+    }
+
     private static OMRoot root() {
         return OM.Root(new ArrayList<>(List.of("b", "a")), new LinkedHashMap<>(), new LinkedHashSet<>(List.of("x", "y")));
     }

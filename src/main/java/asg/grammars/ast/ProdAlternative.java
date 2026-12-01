@@ -21,18 +21,18 @@ public class ProdAlternative extends Production {
 
 	@Override
 	public void print(StringBuilder tr) {
-		boolean first = true;
-		
 		tr.append("(");
-		for (Production a : alternatives) {
-			if (!first) {
-				tr.append(") | (");
-			}
-			a.print(tr);;
-			first = false;
-		}
+		printAlternatives(tr);
 		tr.append(")");
-		
+	}
+
+	public void printAlternatives(StringBuilder tr) {
+		for (int i = 0; i < alternatives.size(); i++) {
+			if (i > 0) {
+				tr.append(" | ");
+			}
+			alternatives.get(i).print(tr);
+		}
 	}
 
 

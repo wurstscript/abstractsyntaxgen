@@ -36,7 +36,7 @@ gExprParts returns [Production result]:
 ;
 
 gExprPart returns [Production result]:
-	e=gExprAtomic mod=('+' | '-' | '*')?
+e=gExprAtomic mod=('+' | '?' | '*')?
 	{ $result = ProdRepeat.create($e.result, $mod);}
 ;
 
