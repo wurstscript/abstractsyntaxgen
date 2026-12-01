@@ -14,17 +14,12 @@ public class Generator {
 
 
     private Multimap<CaseDef, AstBaseTypeDefinition> baseTypes = LinkedHashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directChildTypes = LinkedHashMultimap.create();
-
-    private Multimap<AstEntityDefinition, AstEntityDefinition> directParentType = LinkedHashMultimap.create();
     private Multimap<AstEntityDefinition, AstEntityDefinition> directSubTypes = LinkedHashMultimap.create();
     private Multimap<AstEntityDefinition, AstEntityDefinition> directSuperTypes = LinkedHashMultimap.create();
     private Multimap<AstBaseTypeDefinition, CaseDef> interfaceTypes = LinkedHashMultimap.create();
     private String mainName;
     private String packageName;
     private Program prog;
-    private Multimap<AstEntityDefinition, AstEntityDefinition> transientChildTypes = LinkedHashMultimap.create();
-    private Multimap<AstEntityDefinition, AstEntityDefinition> transientSubTypes;
     private Multimap<AstEntityDefinition, AstEntityDefinition> transientSuperTypes;
 
     private Map<String, Parameter> parameters = Maps.newLinkedHashMap();
@@ -121,66 +116,6 @@ public class Generator {
         return commonAttributes;
     }
 
-    private void calculateContainments() {
-        for (ConstructorDef c : prog.constructorDefs) {
-            for (Parameter a : c.parameters) {
-                if (!a.isRef) {
-                    addContainmentInfo(c, nodeType(a.getTyp()));
-                }
-            }
-        }
-        for (ListDef l : prog.listDefs) {
-            if (!l.ref) {
-                addContainmentInfo(l, nodeType(l.itemType));
-            }
-        }
-
-        calculateTransientChildTypes();
-    }
-
-    private void calculateTransientChildTypes() {
-        transientChildTypes = LinkedHashMultimap.create();
-        transientChildTypes.putAll(directChildTypes);
-        boolean changed;
-        do {
-            var newTransitions = LinkedHashMultimap.<AstEntityDefinition, AstEntityDefinition>create();
-            for (Entry<AstEntityDefinition, AstEntityDefinition> e : transientChildTypes.entries()) {
-                AstEntityDefinition parent = e.getKey();
-                AstEntityDefinition child = e.getValue();
-
-                // reflexive:
-                newTransitions.put(parent, parent);
-                newTransitions.put(child, child);
-
-                // add transitive childs
-                for (AstEntityDefinition trChild : transientChildTypes.get(child)) {
-                    newTransitions.put(parent, trChild);
-                }
-
-                // add subtypes of child:
-                for (AstEntityDefinition sub : transientSubTypes.get(child)) {
-                    newTransitions.put(parent, sub);
-                }
-
-                // add supertypes of parent:
-                for (AstEntityDefinition sup : transientSuperTypes.get(parent)) {
-                    newTransitions.put(sup, child);
-                }
-            }
-            changed = transientChildTypes.putAll(newTransitions);
-        } while (changed);
-        // must terminate because there are only finitely many possible transitions
-        // and every iteration adds at least one
-        // runtime might be quite bad however
-    }
-
-    private void addContainmentInfo(AstEntityDefinition parent, AstEntityDefinition child) {
-        if (parent == null || child == null) {
-            return;
-        }
-        directParentType.put(child, parent);
-        directChildTypes.put(parent, child);
-    }
 
     private void calculateSubTypes() {
         List<String> undefined = new ArrayList<>();
@@ -206,7 +141,7 @@ public class Generator {
             throw new IllegalStateException(msg);
         }
 
-        transientSubTypes = transientClosure(directSubTypes);
+        var transientSubTypes = transientClosure(directSubTypes);
         transientSuperTypes = transientClosure(directSuperTypes);
         List<String> cyclicCases = prog.caseDefs.stream()
                 .filter(c -> transientSubTypes.containsEntry(c, c))
@@ -253,7 +188,6 @@ public class Generator {
 
         calculateProperties();
         calculateSubTypes();
-        calculateContainments();
 
 //        generatePackageInfo(); // TODO add flag
         generateStandardClasses();

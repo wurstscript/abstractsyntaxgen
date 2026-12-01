@@ -66,8 +66,55 @@ final class NodeCodecGenerator {
         out.append("            default -> throw new IllegalArgumentException(\"Unknown node kind: \" + data.kind());\n        };\n    }\n");
         for (ConstructorDef constructor : program.constructorDefs) constructor(out, constructor);
         for (ListDef list : program.listDefs) list(out, list);
+        slotWalkers(out);
         graphBoundary(out);
         out.append("}\n");
+    }
+
+    /** Emits schema slot walks for graph passes that only inspect values and need no codec records. */
+    private void slotWalkers(StringBuilder out) {
+        out.append("    static void visitOwnedChildren(").append(element)
+            .append(" node, java.util.function.Consumer<").append(element).append("> child) {\n")
+            .append("        switch (node) {\n");
+        for (AstBaseTypeDefinition definition : definitions()) {
+            out.append("            case ").append(definition.getName(prefix)).append(" n -> {\n");
+            if (definition instanceof ConstructorDef constructor) {
+                for (Parameter parameter : constructor.parameters) {
+                    if (method(parameter.getTyp(), parameter.isRef).equals("child")) {
+                        out.append("                child.accept(n.get").append(upper(parameter.name)).append("());\n");
+                    }
+                }
+            } else if (definition instanceof ListDef list && !list.ref) {
+                out.append("                for (var item : n) child.accept(item);\n");
+            }
+            out.append("            }\n");
+        }
+        out.append("            default -> throw new IllegalArgumentException(\"No generated codec for \" + node.getClass());\n")
+            .append("        }\n    }\n");
+
+        out.append("    static void visitAttributes(").append(element)
+            .append(" node, java.util.function.BiConsumer<String, Object> attribute) {\n")
+            .append("        switch (node) {\n");
+        for (AstBaseTypeDefinition definition : definitions()) {
+            String name = definition.getName(prefix);
+            out.append("            case ").append(name).append(" n -> {\n");
+            if (definition instanceof ConstructorDef constructor) {
+                for (Parameter parameter : constructor.parameters) {
+                    if (method(parameter.getTyp(), parameter.isRef).equals("attribute")) {
+                        visitAttribute(out, name, parameter.name);
+                    }
+                }
+            }
+            for (FieldDef field : fields(definition)) visitAttribute(out, name, field.getFieldName());
+            out.append("            }\n");
+        }
+        out.append("            default -> throw new IllegalArgumentException(\"No generated codec for \" + node.getClass());\n")
+            .append("        }\n    }\n");
+    }
+
+    private static void visitAttribute(StringBuilder out, String kind, String field) {
+        out.append("                attribute.accept(\"").append(kind).append('.').append(field)
+            .append("\", n.get").append(upper(field)).append("());\n");
     }
 
     private void graphBoundary(StringBuilder out) {
